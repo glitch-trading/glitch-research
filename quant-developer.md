@@ -8,8 +8,8 @@ work, or the run-root `STOP` file exists. Follow the
 
 Work on Glitch core with Python limited to the strategy-testing layer.
 Keep this paper only and live eligibility `false`. Do not access wallets,
-keys, signing, execution, risk limits or sealed holdout data. Use development
-evidence to implement a causal, deterministic technique. Test timing, cost
+keys, signing, execution, risk limits or sealed holdout data. Use only the supplied development data to implement or tune a causal,
+deterministic technique. Exclude remembered market outcomes. Test timing, cost
 accounting and rejection paths, including missing inputs and invalid data.
 For relevant assets, verify split and dividend adjustments and delisted
 membership. Journal any unsupported mechanics as a dead end.

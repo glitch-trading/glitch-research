@@ -25,7 +25,8 @@ Optional confirmation under doubled costs, fresh post-cutoff data or
 walk-forward windows uses a separately frozen attempt that counts in N.
 Use the owner-controlled gate procedure for fresh sealed windows.
 
-Write only the verdict with passed, failed or blocked status, all seven
+Treat a `CONTAMINATED` verdict as exploratory evidence and exclude it from
+passes. Write only the verdict with passed, failed, contaminated or blocked status, all seven
 results or missing evidence, failed gate reasons, N, commit, hash references,
 and journal or data citations. A native pass with unreconciled N is blocked.
 Never edit a strategy, threshold, declaration or prior verdict. Never promote,

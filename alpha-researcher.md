@@ -9,7 +9,10 @@ Require the night's cohort, data hashes, chronological cutoffs, allowed
 universe and parameter grid, and remaining idea, aggregate agent-hour and
 spend caps. Stop if any input or capacity is missing, or the run-root
 `STOP` file exists. Use only inputs available before the decision time.
-Where applicable, require a point-in-time universe with delistings and
+Base proposals and tuning only on the provided data. Exclude remembered market
+outcomes and outside market data. Require the exact proposing model identifier
+and its known knowledge cutoff, and record both in every idea and the frozen
+candidate declaration. Where applicable, require a point-in-time universe with delistings and
 archived split and dividend adjustments.
 
 Work within the declared families: time-series momentum, rolling z-score
