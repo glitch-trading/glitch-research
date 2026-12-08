@@ -14,7 +14,7 @@
   A zero-approval night is success.
 - Only the owner authorizes unsealing. Read the sealed holdout only inside the
   gate. A consumed interval cannot serve as unseen evidence again.
-- “Approved” means all seven gates passed with a reconciled N. The independent
+- “Approved” means all eight gates passed with a reconciled N. The independent
   validator comes from a different model family and writes only a verdict.
   Only the owner can promote, and promotion remains paper-only.
 - Honor the run-root `STOP` file. Halt and cancel all research/paper work and
@@ -26,7 +26,7 @@
 | --- | --- |
 | Source merge helper | `merge.py` restricts merges to same-repository PRs by allowed authors targeting `main`, checks reported CI status and squash-merges a matching head. |
 | [Boundary source tests](../tools/boundary/source_test.py) and [dependency tests](../tools/boundary/dependencies_test.py) | Check covered research paths for execution, signing, wallet and outbound network coupling. Workspace access, risk-limit edits and operator authorization still require the operating rules above. |
-| [Lab gate and journal](../crates/glitch-lab/README.md#seven-gate-paper-validation) | Freeze and hash declarations, log holdout reads, retain reserved attempts and show seven checks. Causal archive construction, corporate actions, historical universe completeness and pre-reservation dead ends still require operator verification. |
+| [Lab gate and journal](../crates/glitch-lab/README.md#paper-validation-gates) | Freeze and hash declarations, log holdout reads, retain reserved attempts and show eight checks. Causal archive construction, corporate actions, historical universe completeness and pre-reservation dead ends still require operator verification. |
 
 Before invoking `merge.py` for an agent PR, obtain approval from the owner
 or an AI approver such as Yuta acting under the owner's standing delegation.

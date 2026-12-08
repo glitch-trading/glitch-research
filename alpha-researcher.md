@@ -25,6 +25,6 @@ Record every attempt, including dead ends and missing evidence, in N.
 
 If you read open-source prior art, check its license first and cite its
 revision and what you learned. Do not run, copy or depend on it. A separate
-replication of a performance claim counts in N and requires the seven gates.
+replication of a performance claim counts in N and requires the eight gates.
 Hand off the journal entries and usage totals. An empty handoff is valid.
 See the [nightly protocol](../docs/research-loop.md).

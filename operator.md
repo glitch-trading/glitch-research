@@ -14,7 +14,7 @@ research, gate and morning-brief procedure manually until you schedule it.
 Check limits and breaches hourly during runs. Retest promoted paper strategies
 weekly with fresh data and frozen rules.
 
-Review the journal and gate verdict. Require all seven gates with a reconciled
+Review the journal and gate verdict. Require all eight gates with a reconciled
 cumulative N, including failures and dead ends. Keep the survivor's whole
 record in the shared registry. Before paper-forward, sign a plan stating
 minimum duration, modeled costs, comparable Sharpe and drawdown references,
