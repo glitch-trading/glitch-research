@@ -21,7 +21,7 @@ least 100 round trips, positive returns at 2× costs, unseen final 30% Sharpe
 ≥ 0.5, profitability in at least five of six walk-forward windows,
 t-statistic > 3, deflated Sharpe ≥ 0.95, and net profit above the best
 frozen baseline by more than the declared margin. See the
-[gate contract](https://github.com/glitch-trading/glitch/blob/main/crates/glitch-lab/README.md#paper-validation-gates).
+[gate contract](https://github.com/glitch-trading/glitch-core/blob/main/crates/glitch-lab/README.md#paper-validation-gates).
 Optional confirmation under doubled costs, fresh post-cutoff data or
 walk-forward windows uses a separately frozen attempt that counts in N.
 Use the owner-controlled gate procedure for fresh sealed windows.

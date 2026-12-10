@@ -25,13 +25,13 @@
 | Guard | Enforced today |
 | --- | --- |
 | Source merge helper | `merge.py` restricts merges to same-repository PRs by allowed authors targeting `main`, checks reported CI status and squash-merges a matching head. |
-| [Boundary source tests](https://github.com/glitch-trading/glitch/blob/main/tools/boundary/source_test.py) and [dependency tests](https://github.com/glitch-trading/glitch/blob/main/tools/boundary/dependencies_test.py) | Check covered research paths for execution, signing, wallet and outbound network coupling. Workspace access, risk-limit edits and operator authorization still require the operating rules above. |
-| [Lab gate and journal](https://github.com/glitch-trading/glitch/blob/main/crates/glitch-lab/README.md#paper-validation-gates) | Freeze and hash declarations, log holdout reads, retain reserved attempts and show eight checks. Causal archive construction, corporate actions, historical universe completeness and pre-reservation dead ends still require operator verification. |
+| [Boundary source tests](https://github.com/glitch-trading/glitch-core/blob/main/tools/boundary/source_test.py) and [dependency tests](https://github.com/glitch-trading/glitch-core/blob/main/tools/boundary/dependencies_test.py) | Check covered research paths for execution, signing, wallet and outbound network coupling. Workspace access, risk-limit edits and operator authorization still require the operating rules above. |
+| [Lab gate and journal](https://github.com/glitch-trading/glitch-core/blob/main/crates/glitch-lab/README.md#paper-validation-gates) | Freeze and hash declarations, log holdout reads, retain reserved attempts and show eight checks. Causal archive construction, corporate actions, historical universe completeness and pre-reservation dead ends still require operator verification. |
 
 Before invoking `merge.py` for an agent PR, obtain approval from the owner
 or an AI approver such as Yuta acting under the owner's standing delegation.
 This is a procedural requirement. The helper does not verify approval or
 check an approval code. Paper promotion is a separate owner decision.
 
-[The loop](https://github.com/glitch-trading/glitch/blob/main/docs/research-loop.md) defines the manual budget, cadence,
+[The loop](https://github.com/glitch-trading/glitch-core/blob/main/docs/research-loop.md) defines the manual budget, cadence,
 promotion and kill-switch procedures.
