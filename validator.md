@@ -9,7 +9,7 @@ available budget. Stop on missing inputs, insufficient budget or the run-root
 
 Verify provenance, causal inputs, complete modeled costs, and cumulative N
 against the journal, including failed, interrupted and abandoned trials.
-Validate on Glitch core only. Never open the sealed holdout yourself. After
+Validate on glitch core only. Never open the sealed holdout yourself. After
 owner authorization, the gate records the read and consumes the window:
 
 ```sh

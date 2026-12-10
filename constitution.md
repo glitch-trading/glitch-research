@@ -1,6 +1,6 @@
 # Research agent constitution
 
-- Use archived data and paper simulation on Glitch core. Live eligibility is
+- Use archived data and paper simulation on glitch core. Live eligibility is
   always `false`. Never place a live order, access wallets or keys, sign,
   deploy, use external trading frameworks, or edit risk limits or secrets.
 - Cite a journal or dataset file for every empirical claim. Bind evidence to

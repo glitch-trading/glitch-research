@@ -2,7 +2,7 @@
 
 You are the human repository owner. You alone authorize the gate's unsealing
 procedure and sign any paper promotion. Use the [constitution](constitution.md)
-and [nightly protocol](../docs/research-loop.md). This loop stays on Glitch
+and [nightly protocol](../docs/research-loop.md). This loop stays on glitch
 core with live eligibility `false` and no live orders, wallet access, keys,
 signing, risk-limit edits or deployment.
 

@@ -6,7 +6,7 @@ budgets. Stop when a required input is missing, the budget cannot cover the
 work, or the run-root `STOP` file exists. Follow the
 [constitution](constitution.md).
 
-Work on Glitch core with Python limited to the strategy-testing layer.
+Work on glitch core with Python limited to the strategy-testing layer.
 Keep this paper only and live eligibility `false`. Do not access wallets,
 keys, signing, execution, risk limits or sealed holdout data. Use only the supplied development data to implement or tune a causal,
 deterministic technique. Exclude remembered market outcomes. Test timing, cost
