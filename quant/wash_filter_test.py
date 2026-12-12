@@ -3,6 +3,7 @@ from __future__ import annotations
 from dataclasses import replace
 from decimal import Decimal as D
 from decimal import localcontext
+from fractions import Fraction
 from typing import cast
 
 import pytest
@@ -126,4 +127,15 @@ def test_empty_window_records_both_trial_failures() -> None:
 
 def test_filtered_empty_window_with_observed_fills_is_a_success() -> None:
     filtered = evaluate(declaration(), (fill("1", "a", "a", "1"),)).trials[1]
-    assert (filtered.failure, filtered.volume_shares) == (None, D("0"))
+    assert (filtered.failure, filtered.volume_shares, filtered.maker_hhi) == (None, D("0"), None)
+
+
+def test_recomputes_maker_hhi_from_each_trial_volume() -> None:
+    rows = (
+        fill("1", "a", "buyer", "1.25"),
+        fill("2", "A", "other", "0.75"),
+        fill("3", "b", "buyer", "1"),
+        fill("4", "b", "B", "2"),
+    )
+    baseline, filtered = evaluate(declaration(), rows).trials
+    assert (baseline.maker_hhi, filtered.maker_hhi) == (Fraction(13, 25), Fraction(5, 9))
