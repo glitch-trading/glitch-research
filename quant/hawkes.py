@@ -3,11 +3,12 @@ from __future__ import annotations
 import json
 import sys
 from collections.abc import Iterable, Iterator
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass, replace
 from decimal import Decimal
 from itertools import groupby
 from math import exp, expm1, hypot, isfinite, log
 from pathlib import Path
+from random import Random
 
 from quant._json import fields, json_object, milliseconds, string
 
@@ -248,6 +249,29 @@ class Trial:
     failure: str | None
 
 
+@dataclass(frozen=True, slots=True)
+class BlockedNull:
+    blocks: int
+    draws: int
+    seed: int
+
+    @classmethod
+    def from_json(cls, value: object, declaration: Declaration) -> BlockedNull:
+        blocks, draws, seed = map(milliseconds, fields(value, "blocks", "draws", "seed"))
+        if not 2 <= blocks <= 1000 or (declaration.end_ms - declaration.split_ms) % blocks:
+            raise ValueError("expected 2 to 1000 equal-duration blocks that partition the evaluation interval")
+        if not 1 <= draws <= 999:
+            raise ValueError("expected 1 to 999 blocked permutation draws")
+        return cls(blocks, draws, seed)
+
+
+@dataclass(frozen=True, slots=True)
+class NullDraw:
+    block_order: list[int]
+    score: float | None
+    failure: str | None
+
+
 def evaluate(declaration: Declaration, arrivals: Iterable[Arrival]) -> Trial:
     training_events: list[Arrival] = []
     evaluation_events: list[Arrival] = []
@@ -267,6 +291,38 @@ def evaluate(declaration: Declaration, arrivals: Iterable[Arrival]) -> Trial:
     return Trial(declaration, model, _score(model, evaluation), _score(constant, evaluation), None)
 
 
+def _blocked_draws(trial: Trial, arrivals: list[Arrival], config: BlockedNull) -> Iterator[NullDraw]:
+    declaration = trial.declaration
+    width = (declaration.end_ms - declaration.split_ms) // config.blocks
+    blocks: list[list[Arrival]] = [[] for _ in range(config.blocks)]
+    trace = _Trace(declaration.beta, declaration.start_ms)
+    _block(trace, (event for event in arrivals if event.received_ms < declaration.split_ms), declaration.split_ms)
+    for event in arrivals:
+        if event.received_ms >= declaration.split_ms:
+            blocks[(event.received_ms - declaration.split_ms) // width].append(event)
+    rng = Random(config.seed)
+    for _ in range(config.draws):
+        order = list(range(config.blocks))
+        rng.shuffle(order)
+        if trial.model is None:
+            yield NullDraw(order, None, trial.failure)
+            continue
+        permuted = (
+            Arrival(event.received_ms + (destination - source) * width, event.side)
+            for destination, source in enumerate(order)
+            for event in blocks[source]
+        )
+        try:
+            score = _score(trial.model, _block(replace(trace), permuted, declaration.end_ms))
+        except (ValueError, OverflowError) as exc:
+            yield NullDraw(order, None, str(exc))
+            continue
+        if not isfinite(score):
+            yield NullDraw(order, None, "expected finite permuted log likelihood")
+            continue
+        yield NullDraw(order, score, None)
+
+
 def _decimal_text(value: float) -> str:
     converted = Decimal(repr(float(value)))
     if not converted.is_finite() or float(converted) != value:
@@ -274,7 +330,9 @@ def _decimal_text(value: float) -> str:
     return str(converted)
 
 
-def _report(trial: Trial, arrivals: list[Arrival], queries: list[int]) -> dict[str, object]:
+def _report(
+    trial: Trial, arrivals: list[Arrival], queries: list[int], config: BlockedNull | None
+) -> tuple[dict[str, object], bool]:
     declaration = trial.declaration
     model = trial.model
     hawkes_score = trial.hawkes_log_likelihood
@@ -294,39 +352,66 @@ def _report(trial: Trial, arrivals: list[Arrival], queries: list[int]) -> dict[s
             )
         ]
     )
-    return {
+    float_fields = [
+        "beta",
+        "baseline",
+        "excitation",
+        "hawkes_log_likelihood",
+        "constant_log_likelihood",
+        "buy_intensity",
+        "sell_intensity",
+        "imbalance",
+    ]
+    ledger: list[dict[str, object]] = [
+        {
+            "variant": "fixed_beta",
+            "declaration": {
+                "beta": _decimal_text(declaration.beta),
+                "delay_ms": declaration.delay_ms,
+                "start_ms": declaration.start_ms,
+                "split_ms": declaration.split_ms,
+                "end_ms": declaration.end_ms,
+            },
+            "baseline": None if model is None else [_decimal_text(rate) for rate in model.baseline],
+            "excitation": None
+            if model is None
+            else [[_decimal_text(rate) for rate in row] for row in model.excitation],
+            "hawkes_log_likelihood": None if hawkes_score is None else _decimal_text(hawkes_score),
+            "constant_log_likelihood": None if constant_score is None else _decimal_text(constant_score),
+            "failure": trial.failure,
+        }
+    ]
+    report: dict[str, object] = {
         "classification": "exploratory",
         "delayed_features": delayed_features,
-        "float_fields": [
-            "beta",
-            "baseline",
-            "excitation",
-            "hawkes_log_likelihood",
-            "constant_log_likelihood",
-            "buy_intensity",
-            "sell_intensity",
-            "imbalance",
-        ],
-        "trial_ledger": [
-            {
-                "variant": "fixed_beta",
-                "declaration": {
-                    "beta": _decimal_text(declaration.beta),
-                    "delay_ms": declaration.delay_ms,
-                    "start_ms": declaration.start_ms,
-                    "split_ms": declaration.split_ms,
-                    "end_ms": declaration.end_ms,
-                },
-                "baseline": None if model is None else [_decimal_text(rate) for rate in model.baseline],
-                "excitation": None
-                if model is None
-                else [[_decimal_text(rate) for rate in row] for row in model.excitation],
-                "hawkes_log_likelihood": None if hawkes_score is None else _decimal_text(hawkes_score),
-                "constant_log_likelihood": None if constant_score is None else _decimal_text(constant_score),
-                "failure": trial.failure,
-            }
-        ],
+        "float_fields": float_fields,
+        "trial_ledger": ledger,
     }
+    failed = trial.failure is not None
+    if config is not None:
+        float_fields.append("upper_tail_fraction")
+        observed = trial.hawkes_log_likelihood
+        exceedances = 0
+        for index, draw in enumerate(_blocked_draws(trial, arrivals, config), start=1):
+            failed |= draw.failure is not None
+            if draw.score is not None and observed is not None and draw.score >= observed:
+                exceedances += 1
+            constant = trial.constant_log_likelihood
+            ledger.append(
+                {
+                    "variant": "blocked_permutation",
+                    "draw": index,
+                    "block_order": draw.block_order,
+                    "hawkes_log_likelihood": None if draw.score is None else _decimal_text(draw.score),
+                    "constant_log_likelihood": None if constant is None else _decimal_text(constant),
+                    "failure": draw.failure,
+                }
+            )
+        report["blocked_null"] = {
+            "declaration": asdict(config),
+            "upper_tail_fraction": None if failed else _decimal_text((1 + exceedances) / (1 + config.draws)),
+        }
+    return report, failed
 
 
 def main() -> int:
@@ -335,8 +420,13 @@ def main() -> int:
         return 2
     try:
         payload: object = json.loads(Path(sys.argv[1]).read_text(), object_pairs_hook=json_object)
-        raw_declaration, raw_arrivals, raw_queries = fields(payload, "declaration", "arrivals", "as_of_ms")
+        names = ("declaration", "arrivals", "as_of_ms")
+        has_null = isinstance(payload, dict) and "blocked_null" in payload
+        raw_declaration, raw_arrivals, raw_queries, *raw_null = fields(
+            payload, *(names + ("blocked_null",) if has_null else names)
+        )
         declaration = Declaration.from_json(raw_declaration)
+        config = BlockedNull.from_json(raw_null[0], declaration) if raw_null else None
         if not isinstance(raw_arrivals, list):
             raise ValueError("expected an array of arrivals")
         arrivals = []
@@ -351,11 +441,12 @@ def main() -> int:
         if queries != sorted(queries):
             raise ValueError("expected feature queries in timestamp order")
         trial = evaluate(declaration, arrivals)
-        print(json.dumps(_report(trial, arrivals, queries)))
+        report, failed = _report(trial, arrivals, queries, config)
+        print(json.dumps(report))
     except (OSError, ValueError, OverflowError) as exc:
         print(str(exc), file=sys.stderr)
         return 2
-    return int(trial.failure is not None)
+    return int(failed)
 
 
 if __name__ == "__main__":
