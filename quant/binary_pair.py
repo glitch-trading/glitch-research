@@ -108,7 +108,7 @@ class PairResult:
     one_leg_loss_cap: Fraction | None = None
 
 
-def _buy_cost(asks: tuple[Ask, ...], shares: Fraction, rate: Fraction) -> Fraction | None:
+def buy_cost(asks: tuple[Ask, ...], shares: Fraction, rate: Fraction) -> Fraction | None:
     remaining = shares
     cost = Fraction(0)
     for ask in asks:
@@ -152,8 +152,8 @@ def evaluate_pair(up: Book, down: Book, *, as_of_ms: int, policy: PairPolicy) ->
         or (first.condition == second.condition and first.collateral_fee_rate != second.collateral_fee_rate)
     ):
         return PairResult("unverified_fees")
-    up_cost = _buy_cost(up.asks, policy.shares, first.collateral_fee_rate)
-    down_cost = _buy_cost(down.asks, policy.shares, second.collateral_fee_rate)
+    up_cost = buy_cost(up.asks, policy.shares, first.collateral_fee_rate)
+    down_cost = buy_cost(down.asks, policy.shares, second.collateral_fee_rate)
     if up_cost is None or down_cost is None:
         return PairResult("depth")
     total = up_cost + down_cost
