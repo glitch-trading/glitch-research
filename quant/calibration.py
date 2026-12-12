@@ -159,6 +159,20 @@ def _fit_logistic(rows: tuple[Observation, ...], method: Method) -> _Fit | None:
     return _Fit(predict, float(parameters[0]), intercept)
 
 
+def fit_platt(rows: tuple[Observation, ...]) -> tuple[FloatArray, FloatArray] | None:
+    if not rows:
+        raise ValueError("expected at least one resolved observation")
+    fit = _fit_logistic(rows, "platt")
+    if fit is None or fit.slope is None or fit.intercept is None:
+        return None
+    coefficients = np.array([fit.slope, fit.intercept])
+    features = _features(np.array([row.probability for row in rows]), "platt")
+    logits = features @ coefficients
+    weights = expit(logits) * expit(-logits)
+    information = (features.T * weights) @ features / len(rows) + _RIDGE * np.eye(2)
+    return coefficients, information
+
+
 @dataclass(frozen=True)
 class _Step:
     maximum: float
