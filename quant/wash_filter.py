@@ -3,6 +3,7 @@ from __future__ import annotations
 from collections import defaultdict
 from dataclasses import dataclass, field
 from decimal import Context, Decimal, Inexact, localcontext
+from fractions import Fraction
 from typing import Literal
 
 from scipy.sparse import csr_matrix  # type: ignore[import-untyped]
@@ -97,6 +98,7 @@ class WashTrial:
     signed_taker_shares: Decimal
     maker_volume_shares: tuple[tuple[str, Decimal], ...]
     failure: Literal["empty_window"] | None
+    maker_hhi: Fraction | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -156,13 +158,19 @@ def _trial(variant: Variant, fills: tuple[Fill, ...], *, empty_window: bool) -> 
     for fill in fills:
         maker_volume[fill.maker] += fill.shares
         signed_shares += fill.shares if fill.taker_side == "buy" else -fill.shares
+    volume_shares = sum(maker_volume.values(), Decimal(0))
+    total = Fraction(volume_shares)
+    maker_hhi = (
+        sum(((Fraction(volume) / total) ** 2 for volume in maker_volume.values()), Fraction()) if total else None
+    )
     return WashTrial(
         variant,
         fills,
-        sum(maker_volume.values(), Decimal(0)),
+        volume_shares,
         signed_shares,
         tuple(sorted(maker_volume.items())),
         "empty_window" if empty_window else None,
+        maker_hhi,
     )
 
 
