@@ -1,0 +1,32 @@
+{
+  "schema_version": 1,
+  "study_id": "breakout-168-48-forward-001",
+  "declaration_sha256": "acb6e314aff62562556d022e2dc2af58120d9ee053e438d91f7c98105133c8ba",
+  "runner": {
+    "repository": "glitch-trading/glitch-core",
+    "commit": "12cac41e1081657c7db9be8c6d3f05e1d5a7fd71",
+    "collection_command": "observe",
+    "evaluation_command": "evaluate-forward"
+  },
+  "evaluation_window": {
+    "start": "first saved post-declaration observation",
+    "end": "first saved observation at least 90 days after the first observation started",
+    "include_partial_observations": true,
+    "extend_for_insufficient_position_counts": false
+  },
+  "judgment": {
+    "scope": "prospective paper evidence sufficiency",
+    "market_denominator": 11,
+    "pass_requires": {
+      "minimum_horizon_met": true,
+      "minimum_closed_positions_met": true,
+      "evidence_sufficient": true
+    },
+    "closed_positions_scope": "fully accounted breakout closures in each market and each cost case",
+    "otherwise": "fail",
+    "report_file": "evaluation.json",
+    "max_evaluations": 1,
+    "record_pass_or_fail_in_registry": true,
+    "live_eligible": false
+  }
+}
