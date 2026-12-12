@@ -11,6 +11,7 @@ from quant.horizon_consistency import (
     Contract,
     Declaration,
     Estimate,
+    PartialWindow,
     Segment,
     Variant,
     evaluate,
@@ -113,3 +114,99 @@ def test_same_close_rejects_conflicting_shared_twap() -> None:
     short = Case(target, 600, long.spot, (), Estimate(target, 600, D("0.55")))
     report = evaluate(declaration("0.02"), (short, long))
     assert [(check.gap, check.failure) for check in report.ordering] == [(None, "shared_strike_mismatch")]
+
+
+@pytest.fixture
+def partial_case() -> Case:
+    row = case()
+    return replace(
+        row,
+        as_of_s=870,
+        estimate=Estimate(row.target, 870, D("0.5")),
+        partial_window=PartialWindow(row.target, 840, 870, D("1002")),
+    )
+
+
+@pytest.mark.parametrize(
+    ("start", "end", "average", "failure"),
+    [
+        (839, 870, "1002", "partial_window_mismatch"),
+        (840, 871, "1002", "partial_window_mismatch"),
+        (840, 870, "NaN", "invalid_price"),
+    ],
+)
+def test_rejects_invalid_partial_window(partial_case: Case, start: int, end: int, average: str, failure: str) -> None:
+    observation = PartialWindow(partial_case.target, start, end, D(average))
+    report = evaluate(declaration("0.02", "0.01"), (replace(partial_case, partial_window=observation),))
+    assert [(trial.result, trial.failure) for trial in report.trials] == [(None, failure), (None, failure)]
+
+
+def test_rejects_missing_unexpected_or_wrong_contract_partial_window(partial_case: Case) -> None:
+    wrong_contract = PartialWindow(replace(partial_case.target, window_s=30), 840, 870, D("1002"))
+    rows = (
+        replace(partial_case, partial_window=None),
+        replace(case(), partial_window=partial_case.partial_window),
+        replace(partial_case, partial_window=wrong_contract),
+    )
+    report = evaluate(declaration("0.02"), rows)
+    assert [trial.failure for trial in report.trials] == ["partial_window_mismatch"] * 3
+
+
+def test_partial_window_matches_simulation_and_accounts_for_cost(partial_case: Case) -> None:
+    report = evaluate(declaration("0.24", "0.23"), (partial_case,))
+    result = report.trials[0].result
+    assert result is not None
+
+    rng = np.random.default_rng(27)
+    current = np.full(120_000, 1000.0)
+    closing_integral = np.full_like(current, 30 * 1002.0)
+    for _ in range(30):
+        following = current + rng.standard_normal(current.size)
+        closing_integral += (current + following) / 2
+        current = following
+    simulated = float(np.mean(closing_integral >= 60 * 1000))
+    assert float(result.implied_up) == pytest.approx(simulated, abs=0.005)
+
+    gap = result.implied_up - D("0.5")
+    assert [(trial.result.gap, trial.result.above_cost) for trial in report.trials if trial.result] == [
+        (gap, False),
+        (gap, True),
+    ]
+
+
+def test_same_close_requires_shared_partial_average(partial_case: Case) -> None:
+    short_target = contract(600, 900, "1004")
+    short = Case(
+        short_target,
+        870,
+        partial_case.spot,
+        (),
+        Estimate(short_target, 870, D("0.55")),
+        PartialWindow(short_target, 840, 870, D("1001")),
+    )
+    agreed = replace(short, partial_window=PartialWindow(short_target, 840, 870, D("1002")))
+    report = evaluate(declaration("0.02"), (partial_case, short, agreed))
+    assert [(check.gap, check.failure) for check in report.ordering] == [
+        (None, "shared_partial_window_mismatch"),
+        (D("0.05"), None),
+        (None, "shared_partial_window_mismatch"),
+    ]
+
+
+def test_closing_window_start_keeps_zero_observed_weight() -> None:
+    row = case()
+    at_start = replace(row, as_of_s=840, estimate=Estimate(row.target, 840, D("0.5")))
+    report = evaluate(declaration("0.02"), (at_start,))
+    result = report.trials[0].result
+    assert result is not None
+    assert result.implied_up == D("0.5")
+
+
+def test_closing_instant_is_outside_forecast_window(partial_case: Case) -> None:
+    settled = replace(
+        partial_case,
+        as_of_s=900,
+        estimate=Estimate(partial_case.target, 900, D("0.5")),
+        partial_window=PartialWindow(partial_case.target, 840, 900, D("1002")),
+    )
+    assert evaluate(declaration("0.02"), (settled,)).trials[0].failure == "segment_mismatch"

@@ -33,12 +33,21 @@ class Estimate:
 
 
 @dataclass(frozen=True)
+class PartialWindow:
+    contract: Contract
+    start_s: int
+    end_s: int
+    average: Decimal
+
+
+@dataclass(frozen=True)
 class Case:
     target: Contract
     as_of_s: int
     spot: Decimal
     segments: tuple[Segment, ...]
     estimate: Estimate
+    partial_window: PartialWindow | None = None
 
 
 @dataclass(frozen=True)
@@ -75,7 +84,7 @@ class Ordering:
     variant: Variant
     gap: Decimal | None
     above_cost: bool | None
-    failure: Literal["arithmetic", "shared_strike_mismatch"] | None
+    failure: Literal["arithmetic", "shared_strike_mismatch", "shared_partial_window_mismatch"] | None
 
 
 @dataclass(frozen=True)
@@ -90,7 +99,15 @@ class Report:
     history: Literal["exploratory"] = field(init=False, default="exploratory")
     float_fields: tuple[str, ...] = field(
         init=False,
-        default=("effective_seconds", "sigma_per_sqrt_second", "displacement", "scale", "z_score", "normal_cdf"),
+        default=(
+            "effective_seconds",
+            "sigma_per_sqrt_second",
+            "weighted_displacement_numerator",
+            "displacement",
+            "scale",
+            "z_score",
+            "normal_cdf",
+        ),
     )
 
 
@@ -138,12 +155,14 @@ def _validate(case: Case) -> str | None:
         or target.window_s != WINDOW
     ):
         return "window_mismatch"
+    if any(type(t) is not int for t in (target.start_s, target.end_s, case.as_of_s)):
+        return "segment_mismatch"
+    window_start = target.end_s - WINDOW
     if (
-        any(type(t) is not int for t in (target.start_s, target.end_s, case.as_of_s))
-        or target.start_s < 0
+        target.start_s < 0
         or target.end_s - target.start_s not in HORIZONS
-        or not target.start_s <= case.as_of_s <= target.end_s - WINDOW
-        or (case.as_of_s - target.start_s) % FIVE_MINUTES
+        or not target.start_s <= case.as_of_s < target.end_s
+        or (case.as_of_s < window_start and (case.as_of_s - target.start_s) % FIVE_MINUTES)
         or len(case.segments) != (case.as_of_s - target.start_s) // FIVE_MINUTES
     ):
         return "segment_mismatch"
@@ -157,6 +176,20 @@ def _validate(case: Case) -> str | None:
         or not _probability(case.estimate.up)
     ):
         return "estimate_mismatch"
+    partial = case.partial_window
+    if case.as_of_s > window_start:
+        if (
+            not isinstance(partial, PartialWindow)
+            or partial.contract != target
+            or type(partial.start_s) is not int
+            or type(partial.end_s) is not int
+            or (partial.start_s, partial.end_s) != (window_start, case.as_of_s)
+        ):
+            return "partial_window_mismatch"
+        if not _positive(partial.average):
+            return "invalid_price"
+    elif partial is not None:
+        return "partial_window_mismatch"
     previous = target.strike
     for index, segment in enumerate(case.segments):
         start = target.start_s + index * FIVE_MINUTES
@@ -183,11 +216,19 @@ def _validate(case: Case) -> str | None:
 
 def _evaluate(case: Case, variant: Variant) -> Result:
     remaining = case.target.end_s - case.as_of_s
-    effective_seconds = remaining - WINDOW + WINDOW / 3
     with localcontext(Context(prec=34, traps=[Inexact])):
-        last_twap = case.segments[-1].close if case.segments else case.target.strike
-        completed_move = last_twap - case.target.strike
-        displacement = _as_float(completed_move + (case.spot - last_twap))
+        displacement_from_spot = case.spot - case.target.strike
+        partial = case.partial_window
+        if partial is None:
+            effective_seconds = remaining - WINDOW + WINDOW / 3
+            displacement = _as_float(displacement_from_spot)
+        else:
+            effective_seconds = remaining**3 / (3 * WINDOW**2)
+            observed = WINDOW - remaining
+            weighted_displacement_numerator = (
+                observed * (partial.average - case.target.strike) + remaining * displacement_from_spot
+            )
+            displacement = _as_float(weighted_displacement_numerator) / WINDOW
         scale = _as_float(variant.sigma_per_sqrt_second) * sqrt(effective_seconds)
         if not isfinite(scale) or scale == 0:
             raise ValueError("estimator scale must be finite and positive")
@@ -212,6 +253,10 @@ def _ordering(variant: Variant, rows: list[tuple[int, Case]]) -> tuple[Ordering,
         shared_count = min(len(first_anchors), len(second_anchors))
         if first_anchors[-shared_count:] != second_anchors[-shared_count:]:
             checks.append(Ordering(first_index, second_index, variant, None, None, "shared_strike_mismatch"))
+            continue
+        first_partial, second_partial = first.partial_window, second.partial_window
+        if first_partial is not None and second_partial is not None and first_partial.average != second_partial.average:
+            checks.append(Ordering(first_index, second_index, variant, None, None, "shared_partial_window_mismatch"))
             continue
         try:
             with localcontext(Context(prec=34, traps=[Inexact])):
