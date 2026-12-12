@@ -25,3 +25,10 @@ def json_object(pairs: list[tuple[str, object]]) -> dict[str, object]:
     if len(result) != len(pairs):
         raise ValueError("expected unique JSON object fields")
     return result
+
+
+def nonempty_text(value: object) -> str:
+    result = string(value).strip()
+    if not result:
+        raise ValueError("expected nonempty text")
+    return result
