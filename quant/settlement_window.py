@@ -8,6 +8,8 @@ from decimal import Context, Decimal, DecimalException, Inexact, localcontext
 from pathlib import Path
 from statistics import mean, variance
 
+from quant._json import fields, json_object, milliseconds, string
+
 FIVE_MINUTES = 300_000
 FIFTEEN_MINUTES = 900_000
 PLACEBO_OFFSET = 150_000
@@ -23,12 +25,6 @@ def _positive(value: object) -> Decimal:
     return value
 
 
-def _milliseconds(value: object) -> int:
-    if type(value) is not int or value < 0:
-        raise ValueError("expected nonnegative integer milliseconds")
-    return value
-
-
 @dataclass(frozen=True)
 class Config:
     window_ms: int
@@ -37,7 +33,7 @@ class Config:
     near_fraction: Decimal
 
     def __post_init__(self) -> None:
-        if not 0 < _milliseconds(self.window_ms) <= 30_000 or not _milliseconds(self.max_gap_ms):
+        if not 0 < milliseconds(self.window_ms) <= 30_000 or not milliseconds(self.max_gap_ms):
             raise ValueError("expected window in (0, 30000] ms and positive gap tolerance")
         if _positive(self.near_fraction) > 1:
             raise ValueError("expected near fraction in (0, 1]")
@@ -75,7 +71,7 @@ class Tick:
     side: str
 
     def __post_init__(self) -> None:
-        _milliseconds(self.time_ms)
+        milliseconds(self.time_ms)
         if not isinstance(self.price, Decimal) or not isinstance(self.size, Decimal):
             raise ValueError("expected Decimal price and size")
         _positive(self.price)
@@ -226,34 +222,14 @@ def evaluate(ticks: tuple[Tick, ...], declaration: Declaration) -> Report:
     return Report(declaration, tuple(_trial(ticks, times, config) for config in declaration.configs))
 
 
-def _fields(value: object, *names: str) -> tuple[object, ...]:
-    if not isinstance(value, dict) or set(value) != set(names):
-        raise ValueError(f"expected exactly these JSON fields: {', '.join(names)}")
-    fields: tuple[object, ...] = tuple(value[name] for name in names)
-    return fields
-
-
-def _string(value: object) -> str:
-    if not isinstance(value, str):
-        raise ValueError("expected a JSON string")
-    return value
-
-
 def _config(value: object) -> Config:
-    width, gap, cutoff, near = _fields(value, "window_ms", "max_gap_ms", "z_cutoff", "near_fraction")
-    return Config(_milliseconds(width), _milliseconds(gap), _positive(_string(cutoff)), _positive(_string(near)))
+    width, gap, cutoff, near = fields(value, "window_ms", "max_gap_ms", "z_cutoff", "near_fraction")
+    return Config(milliseconds(width), milliseconds(gap), _positive(string(cutoff)), _positive(string(near)))
 
 
 def _tick(value: object) -> Tick:
-    time, price, size, side = _fields(value, "time_ms", "price", "size", "side")
-    return Tick(_milliseconds(time), _positive(_string(price)), _positive(_string(size)), _string(side))
-
-
-def _json_object(pairs: list[tuple[str, object]]) -> dict[str, object]:
-    result = dict(pairs)
-    if len(result) != len(pairs):
-        raise ValueError("expected unique JSON object fields")
-    return result
+    time, price, size, side = fields(value, "time_ms", "price", "size", "side")
+    return Tick(milliseconds(time), _positive(string(price)), _positive(string(size)), string(side))
 
 
 def main() -> None:
@@ -261,13 +237,13 @@ def main() -> None:
     parser.add_argument("input", type=Path, help="JSON file containing declaration and trade ticks")
     args = parser.parse_args()
     try:
-        declaration, ticks = _fields(
-            json.loads(args.input.read_text(), object_pairs_hook=_json_object), "declaration", "ticks"
+        declaration, ticks = fields(
+            json.loads(args.input.read_text(), object_pairs_hook=json_object), "declaration", "ticks"
         )
-        asset, regime, provenance, configs = _fields(declaration, "asset", "regime", "provenance", "configs")
+        asset, regime, provenance, configs = fields(declaration, "asset", "regime", "provenance", "configs")
         if not isinstance(configs, list) or not isinstance(ticks, list):
             raise ValueError("expected arrays for configs and ticks")
-        declared = Declaration(_string(asset), _string(regime), _string(provenance), tuple(map(_config, configs)))
+        declared = Declaration(string(asset), string(regime), string(provenance), tuple(map(_config, configs)))
         report = evaluate(tuple(map(_tick, ticks)), declared)
     except (OSError, ValueError, DecimalException) as error:
         parser.error(str(error))
