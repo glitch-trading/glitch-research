@@ -73,3 +73,39 @@ def test_saturates_downside_only_and_counts_unavailable_bands(tmp_path: Path) ->
 
 def test_rejects_percentage_string(tmp_path: Path) -> None:
     assert run(tmp_path, [row(2, "A", "10", "12.5%")]).returncode == 2
+
+
+def test_checks_archive_bounds_per_asset_without_changing_score_eligibility(tmp_path: Path) -> None:
+    result = run(
+        tmp_path,
+        [
+            row(1, "A", "12"),
+            row(2, "A", "11.2") | {"archivedBand": {"lower": "8.80", "upper": "11.20"}},
+            row(3, "A", "8.8") | {"archivedBand": {"lower": "8.8", "upper": "11.3"}},
+            row(4, "A", "10"),
+            row(2, "B", "10"),
+        ],
+    )
+    assert result.returncode == 0, result.stderr
+    assets = json.loads(result.stdout)["assets"]
+    assert assets["A"]["archive_band_check"] == {
+        "checked_rows": 2,
+        "matched_rows": 1,
+        "lower_mismatches": 0,
+        "upper_mismatches": 1,
+    }
+    assert assets["A"]["band_rows"] == assets["A"]["comparison_rows"] == 3
+    assert assets["B"]["archive_band_check"]["checked_rows"] == 0
+
+
+def test_rejects_partial_archived_band(tmp_path: Path) -> None:
+    assert run(tmp_path, [row(2, "A", "10") | {"archivedBand": {"lower": "8.8"}}]).returncode == 2
+
+
+def test_rejects_inverted_archived_band(tmp_path: Path) -> None:
+    assert run(tmp_path, [row(2, "A", "10") | {"archivedBand": {"lower": "11.2", "upper": "8.8"}}]).returncode == 2
+
+
+def test_rejects_archived_band_without_proxy_inputs(tmp_path: Path) -> None:
+    observed = row(2, "A", "10", None) | {"archivedBand": {"lower": "8.8", "upper": "11.2"}}
+    assert run(tmp_path, [observed]).returncode == 2

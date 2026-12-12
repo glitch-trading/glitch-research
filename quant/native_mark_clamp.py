@@ -27,6 +27,20 @@ class Prediction:
 
 
 @dataclass
+class ArchiveBandCheck:
+    checked_rows: int = 0
+    matched_rows: int = 0
+    lower_mismatches: int = 0
+    upper_mismatches: int = 0
+
+    def add(self, computed: tuple[Decimal, Decimal], archived: tuple[Decimal, Decimal]) -> None:
+        self.checked_rows += 1
+        self.matched_rows += computed == archived
+        self.lower_mismatches += computed[0] != archived[0]
+        self.upper_mismatches += computed[1] != archived[1]
+
+
+@dataclass
 class AssetCounts:
     rows: int = 0
     missing_override: int = 0
@@ -36,6 +50,7 @@ class AssetCounts:
     touches: int = 0
     comparison_rows: int = 0
     observed_touches_on_comparison_rows: int = 0
+    archive_band_check: ArchiveBandCheck = field(default_factory=ArchiveBandCheck)
     predictions: dict[str, Prediction] = field(
         default_factory=lambda: {name: Prediction() for name in ("clamped_previous_mark", "oracle", "previous_mark")}
     )
@@ -51,6 +66,14 @@ def decimal_input(value: object) -> Decimal:
     return number
 
 
+def archive_band(value: object) -> tuple[Decimal, Decimal]:
+    lower, upper = fields(value, "lower", "upper")
+    bounds = decimal_input(lower), decimal_input(upper)
+    if bounds[0] > bounds[1]:
+        raise ValueError("expected archived lower bound at or below upper bound")
+    return bounds
+
+
 def score_archive(data: bytes) -> dict[str, object]:
     start, end, rows = fields(json.loads(data, object_pairs_hook=json_object), "start_ms", "end_ms", "rows")
     start_ms, end_ms = milliseconds(start), milliseconds(end)
@@ -61,9 +84,10 @@ def score_archive(data: bytes) -> dict[str, object]:
     previous: dict[str, tuple[int, Decimal]] = {}
     with localcontext(Context(prec=120, rounding=ROUND_HALF_EVEN)):
         for row in rows:
-            time, asset, dex, oracle_px, mark_px, override, decimals = fields(
-                row, "time_ms", "asset", "dex", "oraclePx", "markPx", "fundingClamp", "priceDecimals"
-            )
+            required = ("time_ms", "asset", "dex", "oraclePx", "markPx", "fundingClamp", "priceDecimals")
+            has_archived_band = isinstance(row, dict) and "archivedBand" in row
+            names = (*required, "archivedBand") if has_archived_band else required
+            time, asset, dex, oracle_px, mark_px, override, decimals, *evidence = fields(row, *names)
             time_ms, name = milliseconds(time), string(asset)
             if dex != "" or not name.isascii() or not name.isalnum():
                 raise ValueError("expected a native dex and unqualified asset name")
@@ -71,6 +95,9 @@ def score_archive(data: bytes) -> dict[str, object]:
                 raise ValueError("expected priceDecimals as an integer in [0, 18]")
             oracle, mark = decimal_input(oracle_px), decimal_input(mark_px)
             fraction = None if override is None else decimal_input(override)
+            archived = archive_band(evidence[0]) if evidence else None
+            if archived is not None and (fraction is None or oracle == 0):
+                raise ValueError("expected a funding clamp and positive oracle price with archivedBand")
             if mark <= 0:
                 raise ValueError("expected a positive mark price")
             prior = previous.get(name)
@@ -91,6 +118,8 @@ def score_archive(data: bytes) -> dict[str, object]:
             lower = ((1 - min(fraction, Decimal("0.9"))) * oracle).quantize(quantum)
             upper = ((1 + fraction) * oracle).quantize(quantum)
             band = lower, upper
+            if archived is not None:
+                counts.archive_band_check.add(band, archived)
             counts.band_rows += 1
             counts.contained += lower <= mark <= upper
             counts.touches += mark in band
@@ -125,6 +154,8 @@ def main() -> int:
             "Prices are decimal strings in quote units. Funding clamp is a decimal fraction string "
             "(0.125 means 12.5%) or null for a missing override. Earlier rows can seed the previous mark. "
             "All predictions use the same eligible rows and measure direction from the previous mark. "
+            "Optional archivedBand contains lower and upper quote-price strings from the original archive. "
+            "The report counts exact numerical matches and per-bound mismatches on rows with that evidence. "
             "Use development data here. Sealed data requires the owner-controlled gate."
         ),
     )
