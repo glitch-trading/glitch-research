@@ -2,7 +2,10 @@
 name = "glitch-research"
 version = "0.1.0"
 requires-python = ">=3.12"
-dependencies = []
+dependencies = [
+    "numpy>=1.26.4,<2.7",
+    "scipy==1.17.1",
+]
 
 [build-system]
 requires = ["hatchling==1.27.0"]
