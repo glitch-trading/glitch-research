@@ -6,7 +6,7 @@ from fractions import Fraction
 
 import pytest
 
-from quant.pm_costs_empirical import Declaration, Fill, Quote, classify, summarize
+from quant.pm_costs_empirical import Declaration, Fill, Quote, SignedFill, classify, summarize, summarize_archived
 
 
 @pytest.fixture
@@ -134,3 +134,79 @@ def test_repeating_mean_stays_exact_and_regimes_are_separate(fill: Fill, declara
 def test_rejects_out_of_domain_fill_price(fill: Fill, declaration: Declaration, price: D) -> None:
     with pytest.raises(ValueError):
         summarize((replace(fill, price=price),), declaration)
+
+
+@pytest.fixture
+def signed(fill: Fill) -> SignedFill:
+    return SignedFill(
+        fill.fill_id,
+        fill.market,
+        fill.token,
+        fill.asset,
+        fill.expiry_ms,
+        fill.time_ms,
+        fill.side,
+        fill.price,
+        fill.shares,
+        fill.maker_address,
+    )
+
+
+def test_archive_join_matches_prepaired_accounting(fill: Fill, signed: SignedFill, declaration: Declaration) -> None:
+    quotes = (
+        replace(fill.lagged, time_ms=1101, bid=D(".25")),
+        replace(fill.lagged, time_ms=1100, bid=D(".25")),
+        fill.lagged,
+        replace(fill.lagged, token="down", time_ms=1099, bid=D(".25")),
+        replace(fill.prior, time_ms=1000, bid=D(".20")),
+        replace(fill.prior, time_ms=989, bid=D(".20")),
+        fill.prior,
+    )
+    assert summarize_archived((signed,), quotes, declaration) == summarize((fill,), declaration)
+
+
+@pytest.mark.parametrize("cutoff", [990, 1090])
+def test_archive_join_rejects_conflicting_selected_quotes(
+    fill: Fill, signed: SignedFill, declaration: Declaration, cutoff: int
+) -> None:
+    selected = fill.prior if cutoff == 990 else fill.lagged
+    with pytest.raises(ValueError):
+        summarize_archived((signed,), (fill.prior, fill.lagged, replace(selected, bid=D(".21"))), declaration)
+
+
+@pytest.mark.parametrize("lagged_time", [1000, 1074, 1100])
+def test_archive_join_rejects_missing_or_stale_post_fill_book(
+    fill: Fill, signed: SignedFill, declaration: Declaration, lagged_time: int
+) -> None:
+    with pytest.raises(ValueError):
+        summarize_archived((signed,), (fill.prior, replace(fill.lagged, time_ms=lagged_time)), declaration)
+
+
+def test_archive_join_rejects_missing_same_token_prior(
+    fill: Fill, signed: SignedFill, declaration: Declaration
+) -> None:
+    with pytest.raises(ValueError):
+        summarize_archived((signed,), (replace(fill.prior, token="down"), fill.lagged), declaration)
+
+
+def test_archive_join_does_not_skip_newer_invalid_quotes(
+    fill: Fill, signed: SignedFill, declaration: Declaration
+) -> None:
+    crossed = replace(fill.prior, time_ms=999, bid=D(".60"))
+    with pytest.raises(ValueError):
+        summarize_archived((signed,), (fill.prior, fill.lagged, crossed), declaration)
+
+
+def test_archive_join_rejects_noninteger_quote_time(fill: Fill, signed: SignedFill, declaration: Declaration) -> None:
+    with pytest.raises(ValueError):
+        summarize_archived((signed,), (fill.prior, replace(fill.lagged, time_ms=True)), declaration)
+
+
+def test_archive_join_rejects_missing_taker_token(fill: Fill, signed: SignedFill, declaration: Declaration) -> None:
+    with pytest.raises(ValueError):
+        summarize_archived((signed,), (), declaration)
+
+
+def test_archive_join_rejects_noninteger_fill_time(fill: Fill, signed: SignedFill, declaration: Declaration) -> None:
+    with pytest.raises(ValueError):
+        summarize_archived((replace(signed, time_ms=True),), (fill.prior, fill.lagged), declaration)

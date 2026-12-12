@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from bisect import bisect_right
+from bisect import bisect_left, bisect_right
 from collections import Counter, defaultdict
 from dataclasses import dataclass
 from decimal import Context, Decimal, localcontext
@@ -18,7 +18,7 @@ class Quote:
 
 
 @dataclass(frozen=True)
-class Fill:
+class SignedFill:
     fill_id: str
     market: str
     token: str
@@ -29,6 +29,10 @@ class Fill:
     price: Decimal
     shares: Decimal
     maker_address: str
+
+
+@dataclass(frozen=True)
+class Fill(SignedFill):
     prior: Quote
     lagged: Quote
 
@@ -233,3 +237,52 @@ def summarize(fills: tuple[Fill, ...], declaration: Declaration) -> Report:
         tuple(_spread_row(key, rows) for key, rows in sorted(groups.items())),
         tuple(concentration),
     )
+
+
+def _quote_before(times: list[int], timeline: dict[int, Quote | None], cutoff: int) -> Quote:
+    index = bisect_left(times, cutoff)
+    if index == 0:
+        raise ValueError("expected an archived quote strictly before the cutoff")
+    quote = timeline[times[index - 1]]
+    if quote is None:
+        raise ValueError("expected a single archived quote at the selected receipt time")
+    return quote
+
+
+def summarize_archived(fills: tuple[SignedFill, ...], quotes: tuple[Quote, ...], declaration: Declaration) -> Report:
+    _validate_declaration(declaration)
+    by_token: defaultdict[str, dict[int, Quote | None]] = defaultdict(dict)
+    for quote in quotes:
+        if type(quote.time_ms) is not int or quote.time_ms < 0:
+            raise ValueError("expected nonnegative integer quote receipt times in milliseconds")
+        timeline = by_token[quote.token]
+        timeline[quote.time_ms] = None if quote.time_ms in timeline else quote
+    times_by_token = {token: sorted(timeline) for token, timeline in by_token.items()}
+
+    paired = []
+    for fill in fills:
+        if type(fill.time_ms) is not int or fill.time_ms < 0:
+            raise ValueError("expected nonnegative integer fill receipt times in milliseconds")
+        if fill.token not in times_by_token:
+            raise ValueError("expected archived quotes for the taker token")
+        times = times_by_token[fill.token]
+        timeline = by_token[fill.token]
+        prior = _quote_before(times, timeline, fill.time_ms)
+        lagged = _quote_before(times, timeline, fill.time_ms + declaration.lag_ms)
+        paired.append(
+            Fill(
+                fill.fill_id,
+                fill.market,
+                fill.token,
+                fill.asset,
+                fill.expiry_ms,
+                fill.time_ms,
+                fill.side,
+                fill.price,
+                fill.shares,
+                fill.maker_address,
+                prior,
+                lagged,
+            )
+        )
+    return summarize(tuple(paired), declaration)
