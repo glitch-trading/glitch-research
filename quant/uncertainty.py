@@ -4,7 +4,7 @@ from bisect import bisect_left, insort
 from dataclasses import dataclass, field
 from decimal import Decimal, localcontext
 from fractions import Fraction
-from math import ceil
+from math import ceil, isqrt
 from typing import Literal
 
 Label = Literal[0, 1]
@@ -135,6 +135,62 @@ class Observation:
     def score(self) -> Decimal:
         with localcontext(prec=_precision(self.probability)):
             return ONE - self.probability if self.outcome == 1 else self.probability
+
+
+@dataclass(frozen=True)
+class MarketCalibration:
+    window: int
+    alpha: Decimal
+    data_role: DataRole
+
+    def __post_init__(self) -> None:
+        if type(self.window) is not int or self.window < 1:
+            raise ValueError("expected a positive integer market calibration window")
+        _unit(self.alpha)
+        if not ZERO < self.alpha < ONE:
+            raise ValueError("expected market calibration alpha in (0, 1)")
+        if self.data_role not in ("synthetic", "settlement_proxy"):
+            raise ValueError("expected synthetic or settlement_proxy data")
+
+
+@dataclass(frozen=True)
+class MarketCalibrationEstimate:
+    declaration: MarketCalibration
+    as_of_ms: int
+    window_start_ms: int
+    mean_residual: Fraction
+    half_width: Decimal
+    history: Literal["exploratory"] = field(init=False, default="exploratory")
+    float_fields: tuple[()] = field(init=False, default=())
+
+
+def estimate_market_uncertainty(
+    declaration: MarketCalibration, midpoint_observations: tuple[Observation, ...], *, as_of_ms: int
+) -> MarketCalibrationEstimate:
+    if type(as_of_ms) is not int or as_of_ms < 0:
+        raise ValueError("expected a nonnegative integer market calibration cutoff")
+    if any(
+        left.predicted_ms >= right.predicted_ms for left, right in zip(midpoint_observations, midpoint_observations[1:])
+    ):
+        raise ValueError("expected strictly increasing midpoint timestamps")
+
+    end = bisect_left(midpoint_observations, as_of_ms, key=lambda row: row.predicted_ms)
+    if end < declaration.window:
+        raise ValueError("expected a full market calibration window before the cutoff")
+    window = midpoint_observations[end - declaration.window : end]
+    if any(row.resolved_ms >= as_of_ms for row in window):
+        raise ValueError("expected every market calibration outcome to resolve before the cutoff")
+
+    mean_residual = sum((row.outcome - Fraction(row.probability) for row in window), Fraction()) / declaration.window
+    squared_margin = 1 / (4 * declaration.window * Fraction(declaration.alpha))
+    basis_points = 10_000
+    scaled_bias = abs(mean_residual) * basis_points
+    scaled_squared_margin = squared_margin * basis_points**2
+    width = ceil(scaled_bias) + isqrt(scaled_squared_margin.numerator // scaled_squared_margin.denominator)
+    width += (width - scaled_bias) ** 2 < scaled_squared_margin
+    with localcontext(prec=28):
+        half_width = Decimal(min(width, basis_points)) / basis_points
+    return MarketCalibrationEstimate(declaration, as_of_ms, window[0].predicted_ms, mean_residual, half_width)
 
 
 @dataclass(frozen=True)
