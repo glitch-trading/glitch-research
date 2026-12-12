@@ -118,3 +118,31 @@ def test_rebate_increases_cash_pnl_on_a_full_exit() -> None:
     result = account([exit_fill, fill(1, "0", "A", "1")], [], {"BTC"})
     assert result["observed_net_cash_pnl"] == Fraction(11, 4)
     assert result["ending_positions"] == {}
+
+
+def test_summarizes_turnover_by_action_and_role_with_net_cash_costs() -> None:
+    fills = [fill(1, "0", "B", "2"), fill(2, "2", "A", "1", "3"), fill(3, "1", "A", "2", "-1")]
+    funding = [{"time": 3, "hash": "1", "delta": {"type": "funding", "coin": "BTC", "usdc": "-1"}}]
+    result = account(fills, funding, {"BTC"})
+
+    assert result["execution_by_action_and_role"] == {
+        "open": {"maker": {"fills": 1, "notional": 20}},
+        "reduce": {"taker": {"fills": 1, "notional": 10}},
+        "reverse": {"taker": {"fills": 1, "notional": 20}},
+    }
+    assert result["observed_net_cash_bps_of_turnover"] == -100
+
+
+def test_funding_without_fills_has_no_turnover_normalization() -> None:
+    funding = [{"time": 1, "hash": "1", "delta": {"type": "funding", "coin": "BTC", "usdc": "2"}}]
+    result = account([], funding, {"BTC"})
+
+    assert result["observed_net_cash_bps_of_turnover"] is None
+
+
+def test_response_order_can_reconcile_same_timestamp_fills() -> None:
+    fills = [fill(3, "0", "B", "2"), fill(1, "2", "A", "1"), fill(2, "1", "A", "1")]
+    for row in fills:
+        row["time"] = 1
+
+    assert account(fills, [], {"BTC"}, response_tie_order=True)["position_gaps"] == []

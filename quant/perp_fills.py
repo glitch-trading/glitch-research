@@ -34,7 +34,9 @@ def _time(row: object) -> int:
     return milliseconds(_field(row, "time"))
 
 
-def account(fills: object, funding: object, markets: Collection[str]) -> dict[str, object]:
+def account(
+    fills: object, funding: object, markets: Collection[str], *, response_tie_order: bool = False
+) -> dict[str, object]:
     fill_rows = _list(fills)
     funding_rows = _list(funding)
     if not markets:
@@ -51,13 +53,15 @@ def account(fills: object, funding: object, markets: Collection[str]) -> dict[st
     seen_funding: set[tuple[str, int, str]] = set()
     cash: defaultdict[int, Fraction] = defaultdict(Fraction)
     notional_by_role: defaultdict[str, Fraction] = defaultdict(Fraction)
+    action_role_count: Counter[tuple[str, str]] = Counter()
+    action_role_notional: defaultdict[tuple[str, str], Fraction] = defaultdict(Fraction)
     gross = fees = funding_total = Fraction()
     closing_fills = wins = 0
 
     def fill_order(row: object) -> tuple[int, int]:
         return _time(row), milliseconds(_field(row, "tid"))
 
-    for row in sorted(fill_rows, key=fill_order):
+    for row in sorted(fill_rows, key=_time if response_tie_order else fill_order):
         coin = string(_field(row, "coin"))
         if coin not in markets:
             excluded_fills[coin] += 1
@@ -106,6 +110,8 @@ def account(fills: object, funding: object, markets: Collection[str]) -> dict[st
         role = "taker" if crossed else "maker"
         notional = size * price
         notional_by_role[role] += notional
+        action_role_count[action, role] += 1
+        action_role_notional[action, role] += notional
         steps.append(
             {
                 "time": time,
@@ -151,12 +157,18 @@ def account(fills: object, funding: object, markets: Collection[str]) -> dict[st
         peak = max(peak, running)
         drawdown = max(drawdown, peak - running)
 
+    execution: dict[str, dict[str, dict[str, int | Fraction]]] = {}
+    for (action, role), count in sorted(action_role_count.items()):
+        execution.setdefault(action, {})[role] = {"fills": count, "notional": action_role_notional[action, role]}
+    turnover = sum(notional_by_role.values(), Fraction())
+
     return {
         "steps": steps,
         "starting_inventory": starting,
         "ending_positions": {coin: size for coin, size in positions.items() if size},
         "position_gaps": gaps,
         "same_market_timestamp_groups": sum(count > 1 for count in coin_times.values()),
+        "same_timestamp_order": "response" if response_tie_order else "trade_id",
         "excluded_fills": dict(excluded_fills),
         "excluded_funding": dict(excluded_funding),
         "fill_rows": len(fill_rows),
@@ -168,8 +180,10 @@ def account(fills: object, funding: object, markets: Collection[str]) -> dict[st
         "fees": fees,
         "funding": funding_total,
         "observed_net_cash_pnl": running,
+        "observed_net_cash_bps_of_turnover": 10_000 * running / turnover if turnover else None,
         "observed_realized_drawdown": drawdown if cash else None,
         "maker_taker_notional": dict(notional_by_role),
+        "execution_by_action_and_role": execution,
         "closing_fills": closing_fills,
         "positive_gross_closing_fills": wins,
         "mean_gross_pnl_per_closing_fill": gross / closing_fills if closing_fills else None,
@@ -191,11 +205,12 @@ def main() -> None:
     parser.add_argument("meta", type=Path)
     parser.add_argument("fills", type=Path)
     parser.add_argument("funding", type=Path)
+    parser.add_argument("--response-tie-order", action="store_true", help="Keep input order within each timestamp.")
     args = parser.parse_args()
     try:
         universe = _list(_field(_read(args.meta), "universe"))
         markets = {string(_field(row, "name")) for row in universe}
-        report = account(_read(args.fills), _read(args.funding), markets)
+        report = account(_read(args.fills), _read(args.funding), markets, response_tie_order=args.response_tie_order)
     except (OSError, ValueError) as exc:
         parser.error(str(exc))
     print(json.dumps(report, default=_encode, indent=2))
