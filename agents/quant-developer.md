@@ -21,7 +21,7 @@ glitch-lab ideas write idea.json study.toml registry.sqlite3
 glitch-lab gate freeze study.toml registry.sqlite3 artifacts/
 ```
 
-Use the [gate and journal contract](https://github.com/glitch-trading/glitch-core/blob/main/crates/glitch-lab/README.md#paper-validation-gates)
+Use the [gate and journal contract](https://github.com/glitch-trading/glitch-docs/blob/main/guide/research/lab-cli.md#paper-validation-gates)
 for formats. Hand the independent validator the frozen declaration, technique,
 tests, repository commit, author model family, environment, commands, archive
 identities and hashes, development artifacts, and an opaque holdout identity

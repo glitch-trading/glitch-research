@@ -23,8 +23,8 @@ For information about alternative licensing arrangements for the Licensed Work,
 please contact the repository owner through GitHub. Commercial licenses may be
 granted on request.
 
-Third-party components keep their own licenses (see docs/ui.md and the
-dependency manifests).
+Third-party components keep their own licenses (see the dependency
+manifests).
 
 Notice
 
