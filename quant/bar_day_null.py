@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 from fractions import Fraction
 from itertools import groupby, pairwise
 from random import Random
@@ -8,7 +8,13 @@ from typing import ClassVar
 
 from quant.bar_drift import BAR_DRIFT_TRIALS, BarTrial
 from quant.bar_logistic import Failure
-from quant.bar_walk_forward import BarWalkForwardReport, WalkForwardFold
+from quant.bar_walk_forward import (
+    BarWalkForwardDeclaration,
+    BarWalkForwardReport,
+    LabelInterval,
+    WalkForwardFold,
+    walk_forward_bar_drift,
+)
 
 _DAY_MS = 86_400_000
 
@@ -80,8 +86,7 @@ def _trial_null(
     return BarDayNullTrial(trial, (), observed_delta, null_deltas, tail)
 
 
-def bar_day_null(declaration: BarDayNullDeclaration, observed: BarWalkForwardReport) -> BarDayNullReport:
-    folds = observed.folds
+def _day_blocks(folds: tuple[WalkForwardFold, ...]) -> tuple[tuple[int, tuple[WalkForwardFold, ...]], ...]:
     if any(_cutoff(left) >= _cutoff(right) for left, right in pairwise(folds)):
         raise ValueError("expected increasing forecast cutoffs")
     days = tuple((day, tuple(block)) for day, block in groupby(folds, key=lambda fold: _cutoff(fold) // _DAY_MS))
@@ -95,16 +100,116 @@ def bar_day_null(declaration: BarDayNullDeclaration, observed: BarWalkForwardRep
             not day * _DAY_MS <= fold.label_start_ms < fold.label_available_ms < (day + 1) * _DAY_MS for fold in block
         ):
             raise ValueError("expected labels wholly within their UTC decision day")
-    if any(tuple(score.trial for score in fold.report.trials) != declaration.trials for fold in folds):
-        raise ValueError("expected all declared signed trials in every fold")
+    return days
 
-    labels = tuple(tuple(fold.outcome for fold in block) for _, block in days)
+
+def _draw_orders(declaration: BarDayNullDeclaration, count: int) -> tuple[tuple[int, ...], ...]:
     rng = Random(declaration.seed)
-    order = list(range(len(days)))
+    order = list(range(count))
     draws = []
     for _ in range(declaration.draws):
         rng.shuffle(order)
         draws.append(tuple(order))
-    orders = tuple(draws)
+    return tuple(draws)
+
+
+def bar_day_null(declaration: BarDayNullDeclaration, observed: BarWalkForwardReport) -> BarDayNullReport:
+    folds = observed.folds
+    days = _day_blocks(folds)
+    if any(tuple(score.trial for score in fold.report.trials) != declaration.trials for fold in folds):
+        raise ValueError("expected all declared signed trials in every fold")
+
+    labels = tuple(tuple(fold.outcome for fold in block) for _, block in days)
+    orders = _draw_orders(declaration, len(days))
     trials = tuple(_trial_null(trial, index, folds, labels, orders) for index, trial in enumerate(declaration.trials))
     return BarDayNullReport(declaration, observed, tuple(day * _DAY_MS for day, _ in days), orders, trials)
+
+
+@dataclass(frozen=True)
+class BarRefitScore:
+    failures: tuple[tuple[int, Failure], ...]
+    mean_delta: Fraction | None
+
+
+@dataclass(frozen=True)
+class BarRefitTrial:
+    trial: BarTrial
+    observed: BarRefitScore
+    draws: tuple[BarRefitScore, ...]
+    tail_fraction: Fraction | None
+
+
+@dataclass(frozen=True)
+class BarRefitNullReport:
+    declaration: BarDayNullDeclaration
+    observed: BarWalkForwardReport
+    utc_day_starts_ms: tuple[int, ...]
+    day_orders: tuple[tuple[int, ...], ...]
+    trials: tuple[BarRefitTrial, ...]
+    interpretation: str = field(
+        init=False,
+        default="Conditional diagnostic with fixed warm-up outcomes, predictors and supplied baselines. "
+        "Only target-day outcomes are shuffled. Exchangeability has not been established.",
+    )
+
+
+def _refit_scores(report: BarWalkForwardReport) -> tuple[BarRefitScore, ...]:
+    scores = []
+    for index in range(len(BAR_DRIFT_TRIALS)):
+        failures = []
+        total = Fraction()
+        for fold in report.folds:
+            failure = fold.report.trials[index].failure
+            delta = fold.brier_deltas[index]
+            if failure is not None:
+                failures.append((_cutoff(fold), failure))
+            elif delta is None:
+                raise ValueError("expected a Brier delta or a recorded scoring failure")
+            else:
+                total += delta
+        scores.append(BarRefitScore(tuple(failures), None if failures else total / len(report.folds)))
+    return tuple(scores)
+
+
+def _refit_tail(observed: BarRefitScore, draws: tuple[BarRefitScore, ...]) -> Fraction | None:
+    if observed.mean_delta is None:
+        return None
+    lower_tail_count = 0
+    for draw in draws:
+        if draw.mean_delta is None:
+            return None
+        lower_tail_count += draw.mean_delta <= observed.mean_delta
+    return Fraction(1 + lower_tail_count, 1 + len(draws))
+
+
+def bar_refit_null(
+    declaration: BarDayNullDeclaration, model: BarWalkForwardDeclaration, rows: tuple[LabelInterval, ...]
+) -> BarRefitNullReport:
+    observed = walk_forward_bar_drift(model, rows)
+    days = _day_blocks(observed.folds)
+    starts = tuple(day * _DAY_MS for day, _ in days)
+    warmup_count = len(rows) - len(observed.folds)
+    warmup, targets = rows[:warmup_count], rows[warmup_count:]
+    if warmup and warmup[-1].cutoff_ms >= starts[0]:
+        raise ValueError("expected warm-up decisions before the first target UTC day")
+    outcomes = tuple(tuple(fold.outcome for fold in block) for _, block in days)
+
+    orders = _draw_orders(declaration, len(days))
+    observed_scores = _refit_scores(observed)
+    scores_by_order = {tuple(range(len(days))): observed_scores}
+    for order in dict.fromkeys(orders):
+        if order in scores_by_order:
+            continue
+        labels = (outcome for day in order for outcome in outcomes[day])
+        relabeled = tuple(
+            replace(row, settled=replace(row.settled, outcome=label))
+            for row, label in zip(targets, labels, strict=True)
+        )
+        scores_by_order[order] = _refit_scores(walk_forward_bar_drift(model, (*warmup, *relabeled)))
+
+    trials = []
+    for index, trial in enumerate(declaration.trials):
+        draws = tuple(scores_by_order[order][index] for order in orders)
+        score = observed_scores[index]
+        trials.append(BarRefitTrial(trial, score, draws, _refit_tail(score, draws)))
+    return BarRefitNullReport(declaration, observed, starts, orders, tuple(trials))
