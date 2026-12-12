@@ -3,11 +3,22 @@ from __future__ import annotations
 from dataclasses import replace
 from decimal import Decimal as D
 from decimal import localcontext
+from fractions import Fraction
+from random import Random
 from typing import cast
 
 import pytest
 
-from quant.polymarket_sizing import KellyDeclaration, SizingInputs, size_tranche
+from quant.polymarket_sizing import (
+    BayesianKelly,
+    DrawdownKelly,
+    KellyDeclaration,
+    RobustKelly,
+    SizingInputs,
+    SizingPolicy,
+    size_tranche,
+)
+from quant.uncertainty import MarketCalibration, MarketCalibrationEstimate
 
 
 @pytest.fixture
@@ -173,3 +184,72 @@ def test_exact_ladder_threshold_is_eligible(
 def test_declared_fraction_and_shrinkage(inputs: SizingInputs, fraction: str, slope: str, expected: str) -> None:
     result = size_tranche(KellyDeclaration(D(fraction), D(slope)), inputs)
     assert result.fraction == D(expected)
+
+
+@pytest.mark.parametrize("kind", ["drawdown", "robust", "bayesian"])
+def test_alternatives_share_cash_depth_and_tick_accounting(inputs: SizingInputs, kind: str) -> None:
+    policies: dict[str, SizingPolicy] = {
+        "drawdown": DrawdownKelly(D(".8"), D(".1")),
+        "robust": RobustKelly(
+            D(".75"),
+            MarketCalibrationEstimate(MarketCalibration(200, D(".1"), "synthetic"), 500, 0, Fraction(0), D(".1")),
+        ),
+        "bayesian": BayesianKelly(D(".65")),
+    }
+    capped = replace(inputs, condition_cash_committed=D("1"), shared_cash_remaining=D("1.11"), depth=D("3"))
+    result = size_tranche(policies[kind], capped)
+    assert (result.status, result.shares, result.cash) == ("sized", D("2"), D("1"))
+    assert size_tranche(policies[kind], replace(capped, after_loss=True)).cash == 0
+
+
+def test_rejects_stacked_policies(inputs: SizingInputs, declaration: KellyDeclaration) -> None:
+    with pytest.raises(ValueError):
+        size_tranche(cast(SizingPolicy, (declaration, DrawdownKelly(D(".8"), D(".1")))), inputs)
+
+
+def test_rejects_fraction_on_drawdown_declaration() -> None:
+    with pytest.raises(TypeError):
+        DrawdownKelly(**{"alpha": D(".8"), "beta": D(".1"), "fraction": D(".25")})
+
+
+def test_robust_uses_calibration_lower_endpoint(inputs: SizingInputs) -> None:
+    calibration = MarketCalibrationEstimate(MarketCalibration(200, D(".1"), "synthetic"), 500, 0, Fraction(0), D(".1"))
+    assert size_tranche(RobustKelly(D(".6"), calibration), inputs).fraction == 0
+    assert size_tranche(RobustKelly(D(".7"), calibration), inputs).fraction == D(".2")
+
+
+def test_bayesian_uses_posterior_mean(inputs: SizingInputs) -> None:
+    assert size_tranche(BayesianKelly(D(".7")), inputs).fraction == D(".4")
+
+
+def test_drawdown_bound_under_iid_binary_returns(inputs: SizingInputs) -> None:
+    alpha, beta = D(".8"), D(".1")
+    fraction = size_tranche(DrawdownKelly(alpha, beta), inputs).fraction
+    assert D(".05") < fraction < D(".3")
+    exponent = beta.ln() / alpha.ln()
+    moment = inputs.p_lb * (1 + fraction) ** -exponent + (1 - inputs.p_lb) * (1 - fraction) ** -exponent
+    assert moment <= 1 + D("1e-26")
+    rng = Random(25)
+    breached = 0
+    for _ in range(1200):
+        wealth = D(1)
+        for _ in range(120):
+            wealth *= 1 + fraction if rng.randrange(100) < 65 else 1 - fraction
+            if wealth < alpha:
+                breached += 1
+                break
+    assert D(breached) / 1200 <= beta
+
+
+@pytest.mark.parametrize("alpha,beta", [("1", ".1"), (".8", "0")])
+def test_drawdown_rejects_invalid_targets(alpha: str, beta: str) -> None:
+    with pytest.raises(ValueError):
+        DrawdownKelly(D(alpha), D(beta))
+
+
+def test_drawdown_uses_unconstrained_fraction_when_feasible(inputs: SizingInputs) -> None:
+    assert size_tranche(DrawdownKelly(D(".1"), D(".9")), inputs).fraction == D(".3")
+
+
+def test_drawdown_certainty_has_no_loss_term(inputs: SizingInputs) -> None:
+    assert size_tranche(DrawdownKelly(D(".8"), D(".1")), replace(inputs, p_lb=D(1))).fraction == 1

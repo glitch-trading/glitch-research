@@ -1,8 +1,10 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from decimal import ROUND_DOWN, Context, Decimal, localcontext
 from typing import Literal
+
+from quant.uncertainty import Interval, MarketCalibrationEstimate
 
 ZERO = Decimal(0)
 ONE = Decimal(1)
@@ -21,6 +23,7 @@ def _nonnegative_decimal(name: str, value: Decimal) -> None:
 class KellyDeclaration:
     fraction: Decimal
     slope: Decimal
+    variant: Literal["fractional"] = field(init=False, default="fractional")
 
     def __post_init__(self) -> None:
         _nonnegative_decimal("fraction", self.fraction)
@@ -29,6 +32,44 @@ class KellyDeclaration:
             raise ValueError("fraction must be quarter or half Kelly")
         if self.slope > ONE:
             raise ValueError("out-of-sample shrinkage slope must be in [0, 1]")
+
+
+@dataclass(frozen=True)
+class DrawdownKelly:
+    alpha: Decimal
+    beta: Decimal
+    variant: Literal["drawdown"] = field(init=False, default="drawdown")
+
+    def __post_init__(self) -> None:
+        for name, value in (("alpha", self.alpha), ("beta", self.beta)):
+            _nonnegative_decimal(name, value)
+            if not ZERO < value < ONE:
+                raise ValueError(f"{name} must be in (0, 1)")
+
+
+@dataclass(frozen=True)
+class RobustKelly:
+    probability: Decimal
+    calibration: MarketCalibrationEstimate
+    variant: Literal["robust"] = field(init=False, default="robust")
+
+    def __post_init__(self) -> None:
+        Interval(self.probability, self.probability)
+        if not isinstance(self.calibration, MarketCalibrationEstimate):
+            raise ValueError("expected a calibration error estimate")
+        Interval(self.calibration.half_width, self.calibration.half_width)
+
+
+@dataclass(frozen=True)
+class BayesianKelly:
+    posterior_mean: Decimal
+    variant: Literal["bayesian"] = field(init=False, default="bayesian")
+
+    def __post_init__(self) -> None:
+        Interval(self.posterior_mean, self.posterior_mean)
+
+
+SizingPolicy = KellyDeclaration | DrawdownKelly | RobustKelly | BayesianKelly
 
 
 @dataclass(frozen=True)
@@ -76,9 +117,50 @@ class SizingDecision:
     cash: Decimal
 
 
-def size_tranche(declaration: KellyDeclaration, inputs: SizingInputs) -> SizingDecision:
+def _policy_values(declaration: SizingPolicy) -> tuple[Decimal, ...]:
+    if isinstance(declaration, KellyDeclaration):
+        return declaration.fraction, declaration.slope
+    if isinstance(declaration, DrawdownKelly):
+        return declaration.alpha, declaration.beta
+    if isinstance(declaration, RobustKelly):
+        return declaration.probability, declaration.calibration.half_width
+    if isinstance(declaration, BayesianKelly):
+        return (declaration.posterior_mean,)
+    raise ValueError("expected exactly one Kelly policy")
+
+
+def _drawdown_edge(p: Decimal, cost: Decimal, declaration: DrawdownKelly) -> Decimal:
+    edge = p - cost
+    if edge <= ZERO or p == ONE:
+        return max(ZERO, edge)
+    with localcontext() as context:
+        context.prec *= 2
+        exponent = declaration.beta.ln() / declaration.alpha.ln()
+        log_loss_probability = (ONE - p).ln()
+        payout_profit = ONE - cost
+
+        def feasible(scaled: Decimal) -> bool:
+            log_loss = log_loss_probability - exponent * (ONE - scaled / payout_profit).ln()
+            if log_loss >= ZERO:
+                return False
+            win = p * (-exponent * (ONE + scaled / cost).ln()).exp()
+            return win + log_loss.exp() < ONE
+
+        if feasible(edge):
+            return edge
+        lower, upper = ZERO, min(edge, -log_loss_probability / exponent * payout_profit)
+        for _ in range(100):
+            midpoint = (lower + upper) / 2
+            if feasible(midpoint):
+                lower = midpoint
+            else:
+                upper = midpoint
+        return lower
+
+
+def size_tranche(declaration: SizingPolicy, inputs: SizingInputs) -> SizingDecision:
     values = (
-        declaration.slope,
+        *_policy_values(declaration),
         inputs.p_lb,
         inputs.all_in_cost,
         inputs.bankroll,
@@ -90,10 +172,25 @@ def size_tranche(declaration: KellyDeclaration, inputs: SizingInputs) -> SizingD
     precision = 28 + sum(
         max(0, value.adjusted() + 1) + max(0, -int(value.as_tuple().exponent)) for value in values if value
     )
+    if isinstance(declaration, DrawdownKelly):
+        precision += 110
     with localcontext(Context(prec=precision)):
-        edge = inputs.p_lb - inputs.all_in_cost
-        payout_profit = ONE - inputs.all_in_cost
-        fractional_edge = max(ZERO, edge) * declaration.slope * declaration.fraction
+        cost = inputs.all_in_cost
+        edge = inputs.p_lb - cost
+        payout_profit = ONE - cost
+        if isinstance(declaration, KellyDeclaration):
+            fractional_edge = max(ZERO, edge) * declaration.slope * declaration.fraction
+        elif isinstance(declaration, DrawdownKelly):
+            fractional_edge = _drawdown_edge(inputs.p_lb, cost, declaration)
+        elif isinstance(declaration, RobustKelly):
+            width = declaration.calibration.half_width
+            bounds = Interval(max(ZERO, declaration.probability - width), min(ONE, declaration.probability + width))
+            fractional_edge = max(ZERO, bounds.lower - cost)
+            edge = min(edge, bounds.lower - cost)
+        elif isinstance(declaration, BayesianKelly):
+            fractional_edge = max(ZERO, declaration.posterior_mean - cost)
+        else:
+            raise ValueError("expected exactly one Kelly policy")
         with localcontext(Context(prec=28, rounding=ROUND_DOWN)):
             fraction = fractional_edge / payout_profit
 
