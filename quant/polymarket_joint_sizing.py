@@ -141,26 +141,31 @@ def compare(
         return _compare(config, binaries, probabilities, adverse_probability)
 
 
+def _loss_marginals(outcomes: tuple[tuple[bool, ...], ...], probabilities: tuple[Decimal, ...]) -> tuple[Decimal, ...]:
+    for probability in probabilities:
+        _amount(probability)
+        if probability > ONE:
+            raise ValueError("expected probabilities in [0, 1]")
+    if sum(probabilities, ZERO) != ONE:
+        raise ValueError("joint outcome probabilities must sum to one")
+    return tuple(
+        sum((p for p, outcome in zip(probabilities, outcomes, strict=True) if not outcome[i]), ZERO)
+        for i in range(len(outcomes[0]))
+    )
+
+
 def _compare(
     config: JointConfig,
     binaries: tuple[Binary, ...],
     probabilities: tuple[Decimal, ...],
     adverse_probability: Decimal,
 ) -> Comparison:
-    for probability in (*probabilities, adverse_probability):
-        _amount(probability)
-        if probability > ONE:
-            raise ValueError("expected probabilities in [0, 1]")
-    if sum(probabilities) != ONE:
-        raise ValueError("joint outcome probabilities must sum to one")
-
     outcomes = tuple(product((False, True), repeat=len(binaries)))
-    marginals = tuple(
-        sum((p for p, outcome in zip(probabilities, outcomes, strict=True) if outcome[i]), ZERO)
-        for i in range(len(binaries))
-    )
-    if not probabilities[0] <= adverse_probability <= min(ONE - p for p in marginals):
+    losses = _loss_marginals(outcomes, probabilities)
+    _amount(adverse_probability)
+    if not probabilities[0] <= adverse_probability <= min(losses):
         raise ValueError("stress probability must lie between baseline all-adverse mass and its marginal upper bound")
+    marginals = tuple(ONE - loss for loss in losses)
 
     independent_probabilities = tuple(
         prod((p if win else ONE - p for p, win in zip(marginals, outcome, strict=True)), start=ONE)
