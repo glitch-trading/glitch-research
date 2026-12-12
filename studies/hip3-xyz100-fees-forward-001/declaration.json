@@ -1,0 +1,10 @@
+{
+  "study_id": "hip3-xyz100-fees-forward-001",
+  "market": "xyz:XYZ100",
+  "collect_from_ms": 1797120000000,
+  "assumptions": {
+    "tier": "base tier, no staking discount",
+    "referral": "none",
+    "builder": "none"
+  }
+}

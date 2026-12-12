@@ -5,7 +5,7 @@ import json
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
-from quant._json import fields, json_object, milliseconds, string
+from quant._json import fields, json_object, milliseconds, nonempty_text
 
 
 @dataclass(frozen=True)
@@ -24,16 +24,9 @@ class Record:
     source: str
 
 
-def _text(value: object) -> str:
-    result = string(value).strip()
-    if not result:
-        raise ValueError("expected nonempty text")
-    return result
-
-
 def _record(value: object) -> Record:
     start, end, source = fields(value, "start_ms", "end_ms", "source")
-    return Record(Window(milliseconds(start), milliseconds(end)), _text(source))
+    return Record(Window(milliseconds(start), milliseconds(end)), nonempty_text(source))
 
 
 def _gaps(window: Window, records: object) -> list[Window]:
@@ -73,7 +66,7 @@ def main() -> int:
     try:
         manifest = json.loads(args.manifest.read_text(encoding="utf-8"), object_pairs_hook=json_object)
         market, window, assumptions, evidence = fields(manifest, "market", "window", "assumptions", "evidence")
-        market = _text(market)
+        market = nonempty_text(market)
         start, end = fields(window, "start_ms", "end_ms")
         window = Window(milliseconds(start), milliseconds(end))
         tier, referral, builder = fields(assumptions, "tier", "referral", "builder")
@@ -86,7 +79,11 @@ def main() -> int:
         report = {
             "market": market,
             "window": asdict(window),
-            "assumptions": {"tier": _text(tier), "referral": _text(referral), "builder": _text(builder)},
+            "assumptions": {
+                "tier": nonempty_text(tier),
+                "referral": nonempty_text(referral),
+                "builder": nonempty_text(builder),
+            },
             "status": "incomplete" if any(gaps.values()) else "supplied_intervals_cover_window",
             "source_review": "required",
             "gaps": {series: [asdict(gap) for gap in windows] for series, windows in gaps.items()},
