@@ -1,0 +1,4 @@
+.feedback/
+.venv/
+__pycache__/
+dist/
