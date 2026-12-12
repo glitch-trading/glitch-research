@@ -124,3 +124,47 @@ def test_prediction_to_entry_preserves_a_subcent_gap() -> None:
         assert prediction.bounds.lower == D("0.80000000000000000000000000001")
         market = u.market_interval(bid=D("0.7"), ask=D("0.77"), calibration_uncertainty=D("0.02"))
         assert u.interval_entry(prediction.bounds, market, up_cost=D("0.01"), down_cost=D("0.01")) == "up"
+
+
+@pytest.mark.parametrize("cutoff", [3, 4])
+def test_market_calibration_rejects_an_unavailable_window(cutoff: int) -> None:
+    rows = (u.Observation(0, 1, D("0.5"), 0), u.Observation(3, 4, D("0.5"), 1))
+    with pytest.raises(ValueError):
+        u.estimate_market_uncertainty(u.MarketCalibration(2, D("0.1"), "synthetic"), rows, as_of_ms=cutoff)
+
+
+def test_market_calibration_rejects_unordered_quotes() -> None:
+    rows = (u.Observation(2, 3, D("0.5"), 0), u.Observation(0, 1, D("0.5"), 1))
+    with pytest.raises(ValueError):
+        u.estimate_market_uncertainty(u.MarketCalibration(1, D("0.1"), "synthetic"), rows, as_of_ms=4)
+
+
+@pytest.mark.parametrize(("window", "alpha"), [(0, "0.1"), (1, "0"), (1, "1")])
+def test_market_calibration_rejects_invalid_declarations(window: int, alpha: str) -> None:
+    with pytest.raises(ValueError):
+        u.MarketCalibration(window, D(alpha), "synthetic")
+
+
+def test_market_calibration_half_width_changes_fee_adjusted_entry() -> None:
+    warmup = u.Observation(0, 1, D(0), 1)
+    window = tuple(u.Observation(2 * i, 2 * i + 1, D("0.45"), 1 if i % 2 else 0) for i in range(1, 101))
+    future = u.Observation(202, 203, D(1), 0)
+    with localcontext(prec=4):
+        result = u.estimate_market_uncertainty(
+            u.MarketCalibration(100, D("0.25"), "synthetic"), (warmup, *window, future), as_of_ms=202
+        )
+        assert result.mean_residual == Fraction(1, 20)
+        assert result.half_width == D("0.15")
+        assert result.float_fields == ()
+        model = u.ProbabilityBounds(D("0.6"), D("0.8"), "split_conformal")
+        for ask, expected in [(D("0.4399"), "up"), (D("0.44"), None)]:
+            market = u.market_interval(bid=D("0.4"), ask=ask, calibration_uncertainty=result.half_width)
+            assert u.interval_entry(model, market, up_cost=D("0.01"), down_cost=D("0.01")) == expected
+
+
+def test_market_calibration_rounds_up_and_caps_the_half_width() -> None:
+    rows = tuple(u.Observation(2 * i, 2 * i + 1, D("0.49999"), 1) for i in range(2))
+    result = u.estimate_market_uncertainty(u.MarketCalibration(2, D("0.75"), "synthetic"), rows, as_of_ms=4)
+    assert result.half_width == D("0.9083")
+    result = u.estimate_market_uncertainty(u.MarketCalibration(2, D("0.1"), "synthetic"), rows, as_of_ms=4)
+    assert result.half_width == D(1)
