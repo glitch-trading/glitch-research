@@ -1,6 +1,10 @@
 from __future__ import annotations
 
+import json
 import math
+import subprocess
+import sys
+from pathlib import Path
 from random import Random
 
 import pytest
@@ -108,3 +112,71 @@ def test_rejects_unordered_arrivals() -> None:
 def test_rejects_receipt_delay_below_floor() -> None:
     with pytest.raises(ValueError):
         hawkes.Declaration(beta=1.5, delay_ms=999, start_ms=0, split_ms=6000, end_ms=9000)
+
+
+@pytest.fixture
+def null_input() -> dict[str, object]:
+    return {
+        "declaration": {"beta": 1.5, "delay_ms": 1000, "start_ms": 0, "split_ms": 6000, "end_ms": 10000},
+        "arrivals": [
+            {"received_ms": timestamp, "side": side}
+            for timestamp, side in [(1000, "B"), (4200, "A"), (5999, "B"), (6000, "A"), (6100, "B"), (6100, "A")]
+        ],
+        "as_of_ms": [8000],
+        "blocked_null": {"blocks": 2, "draws": 1, "seed": 1},
+    }
+
+
+def _run_cli(tmp_path: Path, payload: dict[str, object]) -> subprocess.CompletedProcess[str]:
+    path = tmp_path / "input.json"
+    path.write_text(json.dumps(payload))
+    return subprocess.run(
+        [sys.executable, "-m", "quant.hawkes", str(path)], capture_output=True, text=True, check=False
+    )
+
+
+@pytest.mark.parametrize(
+    "config",
+    [
+        {"blocks": 2, "draws": 1, "seed": 1, "extra": 0},
+        {"blocks": 3, "draws": 1, "seed": 1},
+        {"blocks": 1, "draws": 1, "seed": 1},
+        {"blocks": 2, "draws": True, "seed": 1},
+        {"blocks": 2, "draws": 1, "seed": -1},
+        None,
+    ],
+)
+def test_blocked_null_rejects_invalid_config(tmp_path: Path, null_input: dict[str, object], config: object) -> None:
+    null_input["blocked_null"] = config
+    assert _run_cli(tmp_path, null_input).returncode == 2
+
+
+def test_blocked_null_moves_tied_events_and_scores_with_frozen_fit(
+    tmp_path: Path, null_input: dict[str, object]
+) -> None:
+    result = _run_cli(tmp_path, null_input)
+    assert result.returncode == 0
+    report = json.loads(result.stdout)
+    observed, draw = report["trial_ledger"]
+    training = [hawkes.Arrival(1000, "B"), hawkes.Arrival(4200, "A"), hawkes.Arrival(5999, "B")]
+    model = hawkes.fit(1.5, training, start_ms=0, end_ms=6000)
+    permuted = [hawkes.Arrival(8000, "A"), hawkes.Arrival(8100, "B"), hawkes.Arrival(8100, "A")]
+    expected = hawkes.log_likelihood(model, training + permuted, start_ms=0, end_ms=10000)
+    expected -= hawkes.log_likelihood(model, training, start_ms=0, end_ms=6000)
+    assert draw["block_order"] == [1, 0]
+    assert float(draw["hawkes_log_likelihood"]) == pytest.approx(expected)
+    assert draw["constant_log_likelihood"] == observed["constant_log_likelihood"]
+    assert float(report["blocked_null"]["upper_tail_fraction"]) == 0.5
+
+
+def test_blocked_null_records_every_draw_when_training_fails(tmp_path: Path, null_input: dict[str, object]) -> None:
+    null_input["arrivals"] = []
+    null_input["blocked_null"] = {"blocks": 2, "draws": 3, "seed": 1}
+    result = _run_cli(tmp_path, null_input)
+    assert result.returncode == 1
+    report = json.loads(result.stdout)
+    observed, *draws = report["trial_ledger"]
+    assert [draw["draw"] for draw in draws] == [1, 2, 3]
+    assert observed["failure"]
+    assert all(draw["failure"] == observed["failure"] for draw in draws)
+    assert report["blocked_null"]["upper_tail_fraction"] is None
