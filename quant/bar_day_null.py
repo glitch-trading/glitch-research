@@ -80,8 +80,13 @@ def _trial_null(
         outcomes = (outcome for day in order for outcome in labels[day])
         return sum((delta[label] for delta, label in zip(deltas, outcomes, strict=True)), Fraction()) / len(folds)
 
-    observed_delta = mean_delta(tuple(range(len(labels))))
-    null_deltas = tuple(mean_delta(order) for order in orders)
+    observed_order = tuple(range(len(labels)))
+    observed_delta = mean_delta(observed_order)
+    deltas_by_order = {observed_order: observed_delta}
+    for order in orders:
+        if order not in deltas_by_order:
+            deltas_by_order[order] = mean_delta(order)
+    null_deltas = tuple(deltas_by_order[order] for order in orders)
     tail = Fraction(1 + sum(delta <= observed_delta for delta in null_deltas), 1 + len(orders))
     return BarDayNullTrial(trial, (), observed_delta, null_deltas, tail)
 
