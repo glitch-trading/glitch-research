@@ -197,7 +197,7 @@ def bar_refit_null(
     orders = _draw_orders(declaration, len(days))
     observed_scores = _refit_scores(observed)
     scores_by_order = {tuple(range(len(days))): observed_scores}
-    for order in dict.fromkeys(orders):
+    for order in orders:
         if order in scores_by_order:
             continue
         labels = (outcome for day in order for outcome in outcomes[day])
