@@ -3,6 +3,7 @@ from __future__ import annotations
 from dataclasses import replace
 from decimal import Decimal
 from fractions import Fraction
+from itertools import permutations
 
 import pytest
 
@@ -16,17 +17,18 @@ _DAY_BARS = 288
 _CONFIG = BarDayNullDeclaration(seed=7, draws=1000)
 
 
-def observed() -> BarWalkForwardReport:
+def observed(days: int = 2) -> BarWalkForwardReport:
     up = observation(1, True, 13, 16)
     down = observation(3, False, 15, 18)
     targets = tuple(
         observation(day * _DAY_BARS + slot, rise, day * _DAY_BARS + slot + 12, day * _DAY_BARS + slot + 14)
-        for day, directions in enumerate(((True, False), (False, True)), start=1)
+        for day, directions in enumerate(((True, False), (False, True), (True, True))[:days], start=1)
         for slot, rise in zip((18, 30), directions, strict=True)
     )
+    baselines = ("0.4", "0.6", "0.55", "0.45", "0.3", "0.65")[: len(targets)]
     targets = tuple(
         replace(row, settled=replace(row.settled, forecast=replace(row.settled.forecast, baseline=baseline)))
-        for row, baseline in zip(targets, map(Decimal, ("0.4", "0.6", "0.55", "0.45")), strict=True)
+        for row, baseline in zip(targets, map(Decimal, baselines), strict=True)
     )
     declaration = BarWalkForwardDeclaration(BarLogisticDeclaration(Decimal("0.25")), targets[0].cutoff_ms)
     return walk_forward_bar_drift(declaration, (up, down, *targets))
@@ -57,13 +59,15 @@ def test_rejects_cross_day_label_interval() -> None:
         bar_day_null(_CONFIG, replace(report, folds=(replace(first, label_start_ms=1), *rest)))
 
 
-def test_block_draws_keep_intraday_order_and_account_for_every_trial() -> None:
-    report = observed()
+@pytest.mark.parametrize("days", [2, 3])
+def test_block_draws_keep_intraday_order_and_account_for_every_trial(days: int) -> None:
+    report = observed(days)
     result = bar_day_null(_CONFIG, report)
     assert result == bar_day_null(_CONFIG, report)
     assert tuple(trial.trial for trial in result.trials) == BAR_DRIFT_TRIALS
     assert len(result.day_orders) == _CONFIG.draws
-    assert set(result.day_orders) == {(0, 1), (1, 0)}
+    observed_order = tuple(range(days))
+    assert set(result.day_orders) == set(permutations(observed_order))
 
     for index, trial in enumerate(result.trials):
         expected = {}
@@ -75,11 +79,14 @@ def test_block_draws_keep_intraday_order_and_account_for_every_trial() -> None:
                 assert probability is not None
                 deltas.append((Fraction(probability) - outcome) ** 2 - (Fraction(fold.report.baseline) - outcome) ** 2)
             expected[order] = sum(deltas, Fraction()) / len(labels)
-        assert trial.observed_delta == expected[(0, 1)]
+        assert trial.observed_delta == expected[observed_order]
         assert trial.null_deltas == tuple(expected[order] for order in result.day_orders)
         assert trial.tail_fraction == Fraction(
-            1 + sum(expected[order] <= expected[(0, 1)] for order in result.day_orders), 1001
+            1 + sum(expected[order] <= expected[observed_order] for order in result.day_orders), 1 + _CONFIG.draws
         )
+        scores = {observed_order: trial.observed_delta}
+        for order, delta in zip(result.day_orders, trial.null_deltas, strict=True):
+            assert scores.setdefault(order, delta) is delta
 
 
 def test_failed_forecast_keeps_trial_without_a_tail_fraction() -> None:
