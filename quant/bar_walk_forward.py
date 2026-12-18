@@ -48,6 +48,10 @@ class BarWalkForwardReport:
     folds: tuple[WalkForwardFold, ...]
 
 
+def brier_delta(probability: Fraction, baseline: Fraction, outcome: int) -> Fraction:
+    return (probability - outcome) ** 2 - (baseline - outcome) ** 2
+
+
 def walk_forward_bar_drift(
     declaration: BarWalkForwardDeclaration, rows: tuple[LabelInterval, ...]
 ) -> BarWalkForwardReport:
@@ -74,7 +78,7 @@ def walk_forward_bar_drift(
         forecast = target.settled.forecast
         outcome = target.settled.outcome
         report = score_bar_drift(declaration.model, tuple(row.settled for row in training), forecast)
-        baseline_error = (Fraction(forecast.baseline) - outcome) ** 2
+        baseline = Fraction(forecast.baseline)
         folds.append(
             WalkForwardFold(
                 target.label_start_ms,
@@ -84,7 +88,7 @@ def walk_forward_bar_drift(
                 tuple(purged),
                 report,
                 tuple(
-                    None if score.probability is None else (Fraction(score.probability) - outcome) ** 2 - baseline_error
+                    None if score.probability is None else brier_delta(Fraction(score.probability), baseline, outcome)
                     for score in report.trials
                 ),
             )
