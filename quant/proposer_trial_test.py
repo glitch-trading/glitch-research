@@ -85,6 +85,12 @@ def test_significant_lift_over_both_controls_adopts() -> None:
     assert report.decision == "adopt"
 
 
+def test_a_tie_with_the_controls_is_no_benefit() -> None:
+    report = evaluate_proposer_study(DECLARATION, _study(1, 1, 1))
+    assert [c.lift for c in report.comparisons] == [0, 0]
+    assert report.decision == "do_not_build"
+
+
 def test_contaminated_and_blocked_verdicts_are_not_validated() -> None:
     rows = list(_study(0, 0, 0))
     rows[0] = replace(rows[0], verdict="contaminated")
@@ -95,12 +101,17 @@ def test_contaminated_and_blocked_verdicts_are_not_validated() -> None:
 @pytest.mark.parametrize(
     ("index", "change", "message"),
     (
+        (0, {"arm": "bot"}, "unknown arm"),
+        (0, {"verdict": "PASSED"}, "unknown review or verdict"),
+        (0, {"review": "Accepted", "verdict": None}, "unknown review or verdict"),
         (0, {"drafted_at_ms": 999}, "before the study was declared"),
         (0, {"review": "rejected"}, "only accepted proposals"),
         (0, {"verdict": None}, "only accepted proposals"),
         (0, {"model": "model-b"}, "undeclared model"),
         (0, {"falsifier": " "}, "falsifier"),
         (0, {"cost_usd": Decimal("-1")}, "cost accounting"),
+        (0, {"cost_usd": 0.25}, "cost accounting"),
+        (0, {"tokens": -1}, "cost accounting"),
         (0, {"cost_usd": Decimal("3")}, "exceeded the declared budget"),
         (10, {"tokens": 5}, "records model usage"),
         (10, {"arm": "model", "model": "model-a"}, "exactly 10 trials"),
@@ -122,11 +133,14 @@ def test_missing_trial_is_rejected() -> None:
 @pytest.mark.parametrize(
     "change",
     (
+        {"declared_at_ms": -1},
         {"trials_per_arm": 0},
         {"models": ()},
         {"models": ("a", "a")},
+        {"models": (" ",)},
         {"cost_budget_usd": Decimal("NaN")},
         {"cost_budget_usd": Decimal(0)},
+        {"random_seed": 7.0},
         {"alpha": 0.05},
         {"minimum_lift": Fraction(1)},
     ),
@@ -147,6 +161,8 @@ def test_prompt_quoting_a_withheld_result_is_rejected() -> None:
     assert len(check_prompt("Propose a study on funding carry.", withheld)) == 64
     with pytest.raises(ValueError, match="nonempty withheld"):
         check_prompt("Propose a study.", ())
+    with pytest.raises(ValueError, match="nonempty withheld"):
+        check_prompt("Propose a study.", (" ",))
 
 
 def test_random_control_is_reproducible_from_the_declared_seed() -> None:
@@ -157,3 +173,5 @@ def test_random_control_is_reproducible_from_the_declared_seed() -> None:
     assert draw != random_control(replace(DECLARATION, random_seed=8), grid)
     with pytest.raises(ValueError, match="unique specs"):
         random_control(DECLARATION, grid[:9])
+    with pytest.raises(ValueError, match="unique specs"):
+        random_control(DECLARATION, (*grid, grid[0]))

@@ -6,7 +6,7 @@ from dataclasses import asdict, dataclass
 from decimal import Decimal
 from fractions import Fraction
 from hashlib import sha256
-from typing import Literal
+from typing import Literal, get_args
 
 from scipy.stats import fisher_exact  # type: ignore[import-untyped]
 
@@ -116,6 +116,8 @@ def _check(declaration: ProposerStudyDeclaration, proposals: tuple[Proposal, ...
     for p in proposals:
         if p.arm not in ARMS:
             raise ValueError(f"unknown arm {p.arm!r}")
+        if p.review not in get_args(Review) or (p.verdict is not None and p.verdict not in get_args(Verdict)):
+            raise ValueError(f"{p.proposal_id} has an unknown review or verdict")
         if p.drafted_at_ms < declaration.declared_at_ms:
             raise ValueError(f"{p.proposal_id} was drafted before the study was declared")
         if not (p.hypothesis.strip() and p.mechanism.strip() and p.falsifier.strip()):
@@ -170,6 +172,6 @@ def evaluate_proposer_study(
     decision: Decision = "do_not_build"
     if all(c.lift >= declaration.minimum_lift and c.p_value <= declaration.alpha for c in comparisons):
         decision = "adopt"
-    elif model.validated and all(c.lift >= 0 for c in comparisons):
+    elif all(c.lift > 0 for c in comparisons):
         decision = "adopt_for_ideation_only"
     return ProposerStudyReport(declaration.sha256, tuple(results.values()), tuple(comparisons), decision)
