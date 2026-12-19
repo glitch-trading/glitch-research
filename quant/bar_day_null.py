@@ -13,6 +13,7 @@ from quant.bar_walk_forward import (
     BarWalkForwardReport,
     LabelInterval,
     WalkForwardFold,
+    brier_delta,
     walk_forward_bar_drift,
 )
 
@@ -72,7 +73,7 @@ def _trial_null(
         if score.probability is None:
             raise ValueError("expected a probability or a recorded scoring failure")
         forecast, baseline = Fraction(score.probability), Fraction(fold.report.baseline)
-        deltas.append((forecast**2 - baseline**2, (forecast - 1) ** 2 - (baseline - 1) ** 2))
+        deltas.append((brier_delta(forecast, baseline, 0), brier_delta(forecast, baseline, 1)))
     if failures:
         return BarDayNullTrial(trial, tuple(failures), None, (), None)
 
