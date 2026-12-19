@@ -110,26 +110,30 @@ def random_control(declaration: ProposerStudyDeclaration, grid: tuple[str, ...])
     return tuple(random.Random(declaration.random_seed).sample(grid, declaration.trials_per_arm))
 
 
+def check_proposal(declaration: ProposerStudyDeclaration, p: Proposal) -> None:
+    if p.arm not in ARMS:
+        raise ValueError(f"unknown arm {p.arm!r}")
+    if p.review not in get_args(Review) or (p.verdict is not None and p.verdict not in get_args(Verdict)):
+        raise ValueError(f"{p.proposal_id} has an unknown review or verdict")
+    if p.drafted_at_ms < declaration.declared_at_ms:
+        raise ValueError(f"{p.proposal_id} was drafted before the study was declared")
+    if not (p.hypothesis.strip() and p.mechanism.strip() and p.falsifier.strip()):
+        raise ValueError(f"{p.proposal_id} lacks a hypothesis, mechanism or falsifier")
+    if (p.review == "accepted") != (p.verdict is not None):
+        raise ValueError(f"{p.proposal_id}: only accepted proposals enter the gates, and all of them must")
+    if type(p.tokens) is not int or p.tokens < 0 or not isinstance(p.cost_usd, Decimal) or p.cost_usd < 0:
+        raise ValueError(f"{p.proposal_id} has invalid token or Decimal cost accounting")
+    if p.arm == "model" and p.model not in declaration.models:
+        raise ValueError(f"{p.proposal_id} used an undeclared model")
+    if p.arm != "model" and (p.model is not None or p.tokens or p.cost_usd):
+        raise ValueError(f"{p.proposal_id} is a control but records model usage")
+
+
 def _check(declaration: ProposerStudyDeclaration, proposals: tuple[Proposal, ...]) -> None:
     if len({p.proposal_id for p in proposals}) != len(proposals):
         raise ValueError("expected unique proposal identifiers")
     for p in proposals:
-        if p.arm not in ARMS:
-            raise ValueError(f"unknown arm {p.arm!r}")
-        if p.review not in get_args(Review) or (p.verdict is not None and p.verdict not in get_args(Verdict)):
-            raise ValueError(f"{p.proposal_id} has an unknown review or verdict")
-        if p.drafted_at_ms < declaration.declared_at_ms:
-            raise ValueError(f"{p.proposal_id} was drafted before the study was declared")
-        if not (p.hypothesis.strip() and p.mechanism.strip() and p.falsifier.strip()):
-            raise ValueError(f"{p.proposal_id} lacks a hypothesis, mechanism or falsifier")
-        if (p.review == "accepted") != (p.verdict is not None):
-            raise ValueError(f"{p.proposal_id}: only accepted proposals enter the gates, and all of them must")
-        if type(p.tokens) is not int or p.tokens < 0 or not isinstance(p.cost_usd, Decimal) or p.cost_usd < 0:
-            raise ValueError(f"{p.proposal_id} has invalid token or Decimal cost accounting")
-        if p.arm == "model" and p.model not in declaration.models:
-            raise ValueError(f"{p.proposal_id} used an undeclared model")
-        if p.arm != "model" and (p.model is not None or p.tokens or p.cost_usd):
-            raise ValueError(f"{p.proposal_id} is a control but records model usage")
+        check_proposal(declaration, p)
     for arm in ARMS:
         if sum(p.arm == arm for p in proposals) != declaration.trials_per_arm:
             raise ValueError(f"expected exactly {declaration.trials_per_arm} trials in the {arm} arm")

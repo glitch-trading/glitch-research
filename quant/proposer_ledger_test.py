@@ -1,0 +1,159 @@
+from __future__ import annotations
+
+import json
+from dataclasses import replace
+from decimal import Decimal
+from pathlib import Path
+
+import pytest
+
+from quant.proposer_ledger import (
+    Draft,
+    declare_proposer_study,
+    evaluate_proposer_ledger,
+    load_proposals,
+    record_draft,
+    record_review,
+)
+from quant.proposer_trial import Arm, check_prompt, evaluate_proposer_study
+from quant.proposer_trial_test import DECLARATION
+
+PROMPT_SHA256 = check_prompt("propose one funding drift study", ("held-out sharpe",))
+
+
+def _draft(arm: Arm, index: int) -> Draft:
+    is_model = arm == "model"
+    return Draft(
+        proposal_id=f"{arm}-{index}",
+        arm=arm,
+        drafted_at_ms=2_000,
+        hypothesis="drift persists after a funding print",
+        mechanism="slow hedging demand",
+        falsifier="no drift in the next six hours",
+        model="model-a" if is_model else None,
+        tokens=1_000 if is_model else 0,
+        cost_usd=Decimal("0.25") if is_model else Decimal(0),
+        prompt_sha256=PROMPT_SHA256 if is_model else None,
+    )
+
+
+@pytest.fixture
+def run(tmp_path: Path) -> Path:
+    path = tmp_path / "study"
+    declare_proposer_study(path, DECLARATION)
+    return path
+
+
+def _fill(run: Path, passed: dict[Arm, int], rejected: int = 0) -> None:
+    for arm, wins in passed.items():
+        for index in range(DECLARATION.trials_per_arm):
+            record_draft(run, _draft(arm, index))
+            if arm == "model" and index >= DECLARATION.trials_per_arm - rejected:
+                record_review(run, f"{arm}-{index}", "rejected", None)
+            else:
+                record_review(run, f"{arm}-{index}", "accepted", "passed" if index < wins else "failed")
+
+
+def test_ledger_report_matches_in_memory_scoring(run: Path) -> None:
+    _fill(run, {"model": 3, "human": 1, "random": 0}, rejected=4)
+
+    report = evaluate_proposer_ledger(run)
+
+    assert report == evaluate_proposer_study(DECLARATION, load_proposals(run))
+    model = report.arms[0]
+    assert (model.trials, model.accepted, model.validated) == (10, 6, 3)
+    assert model.cost_usd == Decimal("2.50")
+    published = json.loads((run / "report.json").read_text())
+    assert published["declaration_sha256"] == DECLARATION.sha256
+    assert published["decision"] == report.decision
+    assert published["arms"][0]["cost_usd"] == "2.50"
+
+
+def test_unreviewed_draft_blocks_scoring(run: Path) -> None:
+    _fill(run, {"model": 2, "human": 1, "random": 0})
+    record_draft(run, _draft("model", 99))
+
+    with pytest.raises(ValueError, match="1 drafted trial\\(s\\) await review: model-99"):
+        evaluate_proposer_ledger(run)
+    assert not (run / "report.json").exists()
+
+
+def test_extra_reviewed_draft_still_counts(run: Path) -> None:
+    _fill(run, {"model": 2, "human": 1, "random": 0})
+    record_draft(run, _draft("model", 99))
+    record_review(run, "model-99", "rejected", None)
+
+    with pytest.raises(ValueError, match="exactly 10 trials in the model arm"):
+        evaluate_proposer_ledger(run)
+
+
+def test_drafts_and_reviews_cannot_be_rewritten(run: Path) -> None:
+    record_draft(run, _draft("human", 0))
+    record_review(run, "human-0", "accepted", "failed")
+    before = {path.name: path.read_bytes() for path in (run / "trials").iterdir()}
+
+    with pytest.raises(FileExistsError):
+        record_draft(run, replace(_draft("human", 0), falsifier="something easier"))
+    with pytest.raises(FileExistsError):
+        record_review(run, "human-0", "accepted", "passed")
+    assert {path.name: path.read_bytes() for path in (run / "trials").iterdir()} == before
+
+
+def test_report_is_published_once(run: Path) -> None:
+    _fill(run, {"model": 0, "human": 0, "random": 0})
+    evaluate_proposer_ledger(run)
+
+    with pytest.raises(FileExistsError):
+        evaluate_proposer_ledger(run)
+
+
+def test_study_cannot_be_declared_twice(run: Path) -> None:
+    with pytest.raises(FileExistsError):
+        declare_proposer_study(run, replace(DECLARATION, trials_per_arm=20))
+
+
+def test_edited_declaration_is_rejected(run: Path) -> None:
+    path = run / "declaration.json"
+    raw = json.loads(path.read_text())
+    raw["declaration"]["minimum_lift"] = "0"
+    path.write_text(json.dumps(raw))
+
+    with pytest.raises(ValueError, match="does not match its hash"):
+        record_draft(run, _draft("human", 0))
+
+
+@pytest.mark.parametrize(
+    ("change", "message"),
+    [
+        ({"proposal_id": "../escape"}, "lowercase proposal identifier"),
+        ({"prompt_sha256": None}, "record the checked prompt hash"),
+        ({"prompt_sha256": "abc"}, "malformed prompt hash"),
+        ({"drafted_at_ms": 999}, "drafted before the study was declared"),
+        ({"model": "model-z"}, "undeclared model"),
+        ({"falsifier": " "}, "lacks a hypothesis, mechanism or falsifier"),
+    ],
+)
+def test_rejects_invalid_model_draft(run: Path, change: dict[str, object], message: str) -> None:
+    with pytest.raises(ValueError, match=message):
+        record_draft(run, replace(_draft("model", 0), **change))  # type: ignore[arg-type]
+    assert list((run / "trials").iterdir()) == []
+
+
+def test_rejects_control_with_prompt_hash(run: Path) -> None:
+    with pytest.raises(ValueError, match="record the checked prompt hash"):
+        record_draft(run, replace(_draft("human", 0), prompt_sha256=PROMPT_SHA256))
+
+
+def test_rejects_inconsistent_review(run: Path) -> None:
+    record_draft(run, _draft("model", 0))
+
+    with pytest.raises(ValueError, match="only accepted proposals enter the gates"):
+        record_review(run, "model-0", "rejected", "passed")
+    with pytest.raises(ValueError, match="only accepted proposals enter the gates"):
+        record_review(run, "model-0", "accepted", None)
+    assert not (run / "trials" / "model-0.review.json").exists()
+
+
+def test_review_requires_a_recorded_draft(run: Path) -> None:
+    with pytest.raises(FileNotFoundError):
+        record_review(run, "human-0", "accepted", "passed")

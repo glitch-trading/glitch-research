@@ -1,5 +1,11 @@
 from __future__ import annotations
 
+import json
+import os
+from decimal import Decimal
+from fractions import Fraction
+from pathlib import Path
+
 
 def milliseconds(value: object) -> int:
     if type(value) is not int or value < 0:
@@ -32,3 +38,25 @@ def nonempty_text(value: object) -> str:
     if not result:
         raise ValueError("expected nonempty text")
     return result
+
+
+def _exact_number(value: object) -> str:
+    if isinstance(value, (Decimal, Fraction)):
+        return str(value)
+    raise TypeError("expected a Decimal or Fraction for exact JSON encoding")
+
+
+def json_line(value: object) -> bytes:
+    return (
+        json.dumps(value, default=_exact_number, sort_keys=True, separators=(",", ":"), allow_nan=False) + "\n"
+    ).encode()
+
+
+def publish(path: Path, payload: object) -> None:
+    pending = path.with_suffix(".pending")
+    with pending.open("xb") as file:
+        file.write(json_line(payload))
+    try:
+        os.link(pending, path)  # keep: unlike rename, link refuses to replace an existing record
+    finally:
+        pending.unlink()
