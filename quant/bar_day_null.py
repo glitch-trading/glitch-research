@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass, field, replace
 from fractions import Fraction
 from itertools import groupby, pairwise
@@ -56,6 +57,10 @@ def _cutoff(fold: WalkForwardFold) -> int:
     return fold.report.target.cutoff_ms
 
 
+def _lower_tail(observed: Fraction, nulls: Sequence[Fraction]) -> Fraction:
+    return Fraction(1 + sum(null <= observed for null in nulls), 1 + len(nulls))
+
+
 def _trial_null(
     trial: BarTrial,
     index: int,
@@ -88,8 +93,7 @@ def _trial_null(
         if order not in deltas_by_order:
             deltas_by_order[order] = mean_delta(order)
     null_deltas = tuple(deltas_by_order[order] for order in orders)
-    tail = Fraction(1 + sum(delta <= observed_delta for delta in null_deltas), 1 + len(orders))
-    return BarDayNullTrial(trial, (), observed_delta, null_deltas, tail)
+    return BarDayNullTrial(trial, (), observed_delta, null_deltas, _lower_tail(observed_delta, null_deltas))
 
 
 def _day_blocks(folds: tuple[WalkForwardFold, ...]) -> tuple[tuple[int, tuple[WalkForwardFold, ...]], ...]:
@@ -180,12 +184,12 @@ def _refit_scores(report: BarWalkForwardReport) -> tuple[BarRefitScore, ...]:
 def _refit_tail(observed: BarRefitScore, draws: tuple[BarRefitScore, ...]) -> Fraction | None:
     if observed.mean_delta is None:
         return None
-    lower_tail_count = 0
+    nulls = []
     for draw in draws:
         if draw.mean_delta is None:
             return None
-        lower_tail_count += draw.mean_delta <= observed.mean_delta
-    return Fraction(1 + lower_tail_count, 1 + len(draws))
+        nulls.append(draw.mean_delta)
+    return _lower_tail(observed.mean_delta, nulls)
 
 
 def bar_refit_null(
