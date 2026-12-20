@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass, field, replace
 from fractions import Fraction
 from itertools import groupby, pairwise
@@ -61,6 +61,19 @@ def _lower_tail(observed: Fraction, nulls: Sequence[Fraction]) -> Fraction:
     return Fraction(1 + sum(null <= observed for null in nulls), 1 + len(nulls))
 
 
+def _scores_by_order[T](
+    outcomes: tuple[tuple[int, ...], ...],
+    orders: tuple[tuple[int, ...], ...],
+    observed: T,
+    score: Callable[[Iterator[int]], T],
+) -> tuple[T, ...]:
+    scores = {tuple(range(len(outcomes))): observed}
+    for order in orders:
+        if order not in scores:
+            scores[order] = score(outcome for day in order for outcome in outcomes[day])
+    return tuple(scores[order] for order in orders)
+
+
 def _trial_null(
     trial: BarTrial,
     index: int,
@@ -82,17 +95,11 @@ def _trial_null(
     if failures:
         return BarDayNullTrial(trial, tuple(failures), None, (), None)
 
-    def mean_delta(order: tuple[int, ...]) -> Fraction:
-        outcomes = (outcome for day in order for outcome in labels[day])
+    def mean_delta(outcomes: Iterator[int]) -> Fraction:
         return sum((delta[label] for delta, label in zip(deltas, outcomes, strict=True)), Fraction()) / len(folds)
 
-    observed_order = tuple(range(len(labels)))
-    observed_delta = mean_delta(observed_order)
-    deltas_by_order = {observed_order: observed_delta}
-    for order in orders:
-        if order not in deltas_by_order:
-            deltas_by_order[order] = mean_delta(order)
-    null_deltas = tuple(deltas_by_order[order] for order in orders)
+    observed_delta = mean_delta(fold.outcome for fold in folds)
+    null_deltas = _scores_by_order(labels, orders, observed_delta, mean_delta)
     return BarDayNullTrial(trial, (), observed_delta, null_deltas, _lower_tail(observed_delta, null_deltas))
 
 
@@ -206,20 +213,18 @@ def bar_refit_null(
 
     orders = _draw_orders(declaration, len(days))
     observed_scores = _refit_scores(observed)
-    scores_by_order = {tuple(range(len(days))): observed_scores}
-    for order in orders:
-        if order in scores_by_order:
-            continue
-        labels = (outcome for day in order for outcome in outcomes[day])
+
+    def refit(labels: Iterator[int]) -> tuple[BarRefitScore, ...]:
         relabeled = tuple(
             replace(row, settled=replace(row.settled, outcome=label))
             for row, label in zip(targets, labels, strict=True)
         )
-        scores_by_order[order] = _refit_scores(walk_forward_bar_drift(model, (*warmup, *relabeled)))
+        return _refit_scores(walk_forward_bar_drift(model, (*warmup, *relabeled)))
 
+    scores_by_draw = _scores_by_order(outcomes, orders, observed_scores, refit)
     trials = []
     for index, trial in enumerate(declaration.trials):
-        draws = tuple(scores_by_order[order][index] for order in orders)
+        draws = tuple(scores[index] for scores in scores_by_draw)
         score = observed_scores[index]
         trials.append(BarRefitTrial(trial, score, draws, _refit_tail(score, draws)))
     return BarRefitNullReport(declaration, observed, starts, orders, tuple(trials))
