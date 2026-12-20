@@ -137,6 +137,14 @@ def record_review(run: Path, proposal_id: str, review: Review, verdict: Verdict 
 
 def _load(run: Path) -> tuple[tuple[Proposal, ...], str]:
     entries, head = _chain(run)
+    drafted: set[str] = set()
+    for entry in entries:
+        if entry["kind"] == "draft":
+            drafted.add(entry["draft"]["proposal_id"])
+        elif entry["kind"] != "review":
+            raise ValueError(f"trial ledger entry {entry['seq']} has unknown kind {entry['kind']!r}")
+        elif entry["proposal_id"] not in drafted:
+            raise ValueError(f"the review of {entry['proposal_id']!r} has no earlier draft")
     drafts, reviews = _drafts(entries), _reviews(entries)
     if len(drafts) + len(reviews) != len(entries):
         raise ValueError("the trial ledger repeats a draft or review")

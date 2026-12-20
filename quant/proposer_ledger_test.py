@@ -5,7 +5,7 @@ import os
 import stat
 import subprocess
 import sys
-from dataclasses import replace
+from dataclasses import asdict, replace
 from decimal import Decimal
 from hashlib import sha256
 from pathlib import Path
@@ -248,3 +248,55 @@ def test_review_requires_a_recorded_draft(run: Path, proposal_id: str) -> None:
     with pytest.raises(ValueError, match="has no recorded draft"):
         record_review(run, proposal_id, "accepted", "passed")
     assert list((run / "trials").iterdir()) == []
+
+
+def _forge(run: Path, entry: dict[str, object]) -> None:
+    trials = sorted((run / "trials").iterdir())
+    prev = sha256((trials[-1] if trials else run / "declaration.json").read_bytes()).hexdigest()
+    seq = len(trials)
+    publish(_entry(run, seq), {"seq": seq, "prev": prev, "recorded_at_ms": 2_000, **entry})
+
+
+def _review(proposal_id: str) -> dict[str, object]:
+    return {"kind": "review", "proposal_id": proposal_id, "review": "accepted", "verdict": "failed"}
+
+
+def test_review_without_a_draft_is_rejected(run: Path) -> None:
+    _fill(run, {"model": 0, "human": 0, "random": 0})
+    _forge(run, _review("human-99"))
+
+    with pytest.raises(ValueError, match="'human-99' has no earlier draft"):
+        evaluate_proposer_ledger(run)
+
+
+def test_review_before_its_draft_is_rejected(run: Path) -> None:
+    _forge(run, _review("human-0"))
+    record_draft(run, _draft("human", 0))
+
+    with pytest.raises(ValueError, match="'human-0' has no earlier draft"):
+        load_proposals(run)
+
+
+def test_duplicate_draft_is_rejected(run: Path) -> None:
+    record_draft(run, _draft("human", 0))
+    _forge(run, {"kind": "draft", "draft": asdict(replace(_draft("human", 0), falsifier="something easier"))})
+
+    with pytest.raises(ValueError, match="repeats a draft or review"):
+        load_proposals(run)
+
+
+def test_duplicate_review_is_rejected(run: Path) -> None:
+    record_draft(run, _draft("human", 0))
+    record_review(run, "human-0", "accepted", "failed")
+    _forge(run, {**_review("human-0"), "verdict": "passed"})
+
+    with pytest.raises(ValueError, match="repeats a draft or review"):
+        load_proposals(run)
+
+
+def test_unknown_entry_kind_is_rejected(run: Path) -> None:
+    record_draft(run, _draft("human", 0))
+    _forge(run, {"kind": "note", "proposal_id": "human-0"})
+
+    with pytest.raises(ValueError, match="entry 1 has unknown kind 'note'"):
+        load_proposals(run)
