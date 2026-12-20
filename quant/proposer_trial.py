@@ -158,6 +158,14 @@ def _arm(arm: Arm, proposals: tuple[Proposal, ...]) -> ArmResult:
     )
 
 
+def decide(declaration: ProposerStudyDeclaration, comparisons: tuple[ControlComparison, ...]) -> Decision:
+    if all(c.lift >= declaration.minimum_lift and c.p_value <= declaration.alpha for c in comparisons):
+        return "adopt"
+    if all(c.lift > 0 for c in comparisons):
+        return "adopt_for_ideation_only"
+    return "do_not_build"
+
+
 def evaluate_proposer_study(
     declaration: ProposerStudyDeclaration, proposals: tuple[Proposal, ...]
 ) -> ProposerStudyReport:
@@ -174,9 +182,6 @@ def evaluate_proposer_study(
         p_value = float(fisher_exact(table, alternative="greater").pvalue)
         comparisons.append(ControlComparison(control, model.validated_per_trial - other.validated_per_trial, p_value))
 
-    decision: Decision = "do_not_build"
-    if all(c.lift >= declaration.minimum_lift and c.p_value <= declaration.alpha for c in comparisons):
-        decision = "adopt"
-    elif all(c.lift > 0 for c in comparisons):
-        decision = "adopt_for_ideation_only"
-    return ProposerStudyReport(declaration.sha256, tuple(results.values()), tuple(comparisons), decision)
+    return ProposerStudyReport(
+        declaration.sha256, tuple(results.values()), tuple(comparisons), decide(declaration, tuple(comparisons))
+    )
