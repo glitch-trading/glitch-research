@@ -2,10 +2,13 @@ from __future__ import annotations
 
 import json
 import re
+import time
 from dataclasses import asdict, dataclass
 from decimal import Decimal
 from fractions import Fraction
+from hashlib import sha256
 from pathlib import Path
+from typing import Any
 
 from quant._json import publish
 from quant.proposer_trial import (
@@ -68,6 +71,42 @@ def _proposal(draft: Draft, review: Review, verdict: Verdict | None) -> Proposal
     return Proposal(**fields, review=review, verdict=verdict)
 
 
+def _chain(run: Path) -> tuple[list[dict[str, Any]], str]:
+    head = sha256((run / "declaration.json").read_bytes()).hexdigest()
+    entries = []
+    for seq, path in enumerate(sorted((run / "trials").glob("*.json"))):
+        data = path.read_bytes()
+        entry = json.loads(data)
+        if path.name != f"{seq:06d}.json" or entry["seq"] != seq or entry["prev"] != head:
+            raise ValueError(f"the trial ledger chain breaks at entry {seq}")
+        head = sha256(data).hexdigest()
+        entries.append(entry)
+    return entries, head
+
+
+def _drafts(entries: list[dict[str, Any]]) -> dict[str, Draft]:
+    return {
+        e["draft"]["proposal_id"]: Draft(**{**e["draft"], "cost_usd": Decimal(e["draft"]["cost_usd"])})
+        for e in entries
+        if e["kind"] == "draft"
+    }
+
+
+def _reviews(entries: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
+    return {e["proposal_id"]: e for e in entries if e["kind"] == "review"}
+
+
+def _now_ms() -> int:
+    return time.time_ns() // 1_000_000
+
+
+def _append(run: Path, entries: list[dict[str, Any]], head: str, entry: dict[str, object]) -> None:
+    if (run / "report.json").exists():
+        raise ValueError("the study is already scored, so its ledger is closed")
+    seq = len(entries)
+    publish(run / "trials" / f"{seq:06d}.json", {"seq": seq, "prev": head, "recorded_at_ms": _now_ms(), **entry})
+
+
 def record_draft(run: Path, draft: Draft) -> None:
     declaration = _declaration(run)
     if not _ID.fullmatch(draft.proposal_id):
@@ -77,39 +116,49 @@ def record_draft(run: Path, draft: Draft) -> None:
     if draft.prompt_sha256 is not None and not _SHA256.fullmatch(draft.prompt_sha256):
         raise ValueError(f"{draft.proposal_id} has a malformed prompt hash")
     check_proposal(declaration, _proposal(draft, "rejected", None))
-    publish(run / "trials" / f"{draft.proposal_id}.draft.json", asdict(draft))
-
-
-def _draft(path: Path) -> Draft:
-    fields = json.loads(path.read_text())
-    return Draft(**{**fields, "cost_usd": Decimal(fields["cost_usd"])})
+    if draft.drafted_at_ms > _now_ms():
+        raise ValueError(f"{draft.proposal_id} is dated in the future")
+    entries, head = _chain(run)
+    if draft.proposal_id in _drafts(entries):
+        raise ValueError(f"{draft.proposal_id} is already recorded")
+    _append(run, entries, head, {"kind": "draft", "draft": asdict(draft)})
 
 
 def record_review(run: Path, proposal_id: str, review: Review, verdict: Verdict | None) -> None:
-    if not _ID.fullmatch(proposal_id):
-        raise ValueError("expected a lowercase proposal identifier of at most 64 characters")
-    draft = _draft(run / "trials" / f"{proposal_id}.draft.json")
+    entries, head = _chain(run)
+    draft = _drafts(entries).get(proposal_id)
+    if draft is None:
+        raise ValueError(f"{proposal_id!r} has no recorded draft")
+    if proposal_id in _reviews(entries):
+        raise ValueError(f"{proposal_id} is already reviewed")
     check_proposal(_declaration(run), _proposal(draft, review, verdict))
-    publish(run / "trials" / f"{proposal_id}.review.json", {"review": review, "verdict": verdict})
+    _append(run, entries, head, {"kind": "review", "proposal_id": proposal_id, "review": review, "verdict": verdict})
+
+
+def _load(run: Path) -> tuple[tuple[Proposal, ...], str]:
+    entries, head = _chain(run)
+    drafts, reviews = _drafts(entries), _reviews(entries)
+    if len(drafts) + len(reviews) != len(entries):
+        raise ValueError("the trial ledger repeats a draft or review")
+    report = run / "report.json"
+    if report.exists() and json.loads(report.read_text())["ledger_head_sha256"] != head:
+        raise ValueError("the trial ledger no longer matches its published report")
+    unreviewed = [proposal_id for proposal_id in drafts if proposal_id not in reviews]
+    if unreviewed:
+        raise ValueError(f"{len(unreviewed)} drafted trial(s) await review: {', '.join(unreviewed)}")
+    proposals = tuple(
+        _proposal(draft, reviews[proposal_id]["review"], reviews[proposal_id]["verdict"])
+        for proposal_id, draft in drafts.items()
+    )
+    return proposals, head
 
 
 def load_proposals(run: Path) -> tuple[Proposal, ...]:
-    proposals = []
-    unreviewed = []
-    for path in sorted((run / "trials").glob("*.draft.json")):
-        draft = _draft(path)
-        outcome = path.with_name(f"{draft.proposal_id}.review.json")
-        if not outcome.exists():
-            unreviewed.append(draft.proposal_id)
-            continue
-        raw = json.loads(outcome.read_text())
-        proposals.append(_proposal(draft, raw["review"], raw["verdict"]))
-    if unreviewed:
-        raise ValueError(f"{len(unreviewed)} drafted trial(s) await review: {', '.join(unreviewed)}")
-    return tuple(proposals)
+    return _load(run)[0]
 
 
 def evaluate_proposer_ledger(run: Path) -> ProposerStudyReport:
-    report = evaluate_proposer_study(_declaration(run), load_proposals(run))
-    publish(run / "report.json", {"schema": SCHEMA, **asdict(report)})
+    proposals, head = _load(run)
+    report = evaluate_proposer_study(_declaration(run), proposals)
+    publish(run / "report.json", {"schema": SCHEMA, "ledger_head_sha256": head, **asdict(report)})
     return report

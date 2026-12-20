@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+import tempfile
 from decimal import Decimal
 from fractions import Fraction
 from pathlib import Path
@@ -53,10 +54,18 @@ def json_line(value: object) -> bytes:
 
 
 def publish(path: Path, payload: object) -> None:
-    pending = path.with_suffix(".pending")
-    with pending.open("xb") as file:
-        file.write(json_line(payload))
+    # keep: a per-call pending name lets a crash before the link leave an inert orphan instead of wedging the path
+    descriptor, pending = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".pending")
     try:
+        with os.fdopen(descriptor, "wb") as file:
+            file.write(json_line(payload))
+            file.flush()
+            os.fsync(file.fileno())
         os.link(pending, path)  # keep: unlike rename, link refuses to replace an existing record
     finally:
-        pending.unlink()
+        os.unlink(pending)
+    directory = os.open(path.parent, os.O_RDONLY)
+    try:
+        os.fsync(directory)
+    finally:
+        os.close(directory)

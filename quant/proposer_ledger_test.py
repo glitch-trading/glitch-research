@@ -1,12 +1,18 @@
 from __future__ import annotations
 
 import json
+import os
+import stat
+import subprocess
+import sys
 from dataclasses import replace
 from decimal import Decimal
+from hashlib import sha256
 from pathlib import Path
 
 import pytest
 
+from quant._json import publish
 from quant.proposer_ledger import (
     Draft,
     declare_proposer_study,
@@ -92,11 +98,91 @@ def test_drafts_and_reviews_cannot_be_rewritten(run: Path) -> None:
     record_review(run, "human-0", "accepted", "failed")
     before = {path.name: path.read_bytes() for path in (run / "trials").iterdir()}
 
-    with pytest.raises(FileExistsError):
+    with pytest.raises(ValueError, match="human-0 is already recorded"):
         record_draft(run, replace(_draft("human", 0), falsifier="something easier"))
-    with pytest.raises(FileExistsError):
+    with pytest.raises(ValueError, match="human-0 is already reviewed"):
         record_review(run, "human-0", "accepted", "passed")
+    with pytest.raises(FileExistsError):
+        publish(run / "trials" / "000001.json", {})
     assert {path.name: path.read_bytes() for path in (run / "trials").iterdir()} == before
+
+
+def _entry(run: Path, seq: int) -> Path:
+    return run / "trials" / f"{seq:06d}.json"
+
+
+def test_edited_entry_breaks_the_chain(run: Path) -> None:
+    _fill(run, {"model": 0, "human": 0, "random": 0})
+    review = _entry(run, 1)
+    raw = json.loads(review.read_text())
+    assert (raw["proposal_id"], raw["verdict"]) == ("model-0", "failed")
+    review.write_text(json.dumps({**raw, "verdict": "passed"}))
+
+    with pytest.raises(ValueError, match="chain breaks at entry 2"):
+        evaluate_proposer_ledger(run)
+    with pytest.raises(ValueError, match="chain breaks at entry 2"):
+        record_draft(run, _draft("human", 99))
+
+
+def test_deleted_entries_break_the_chain(run: Path) -> None:
+    _fill(run, {"model": 0, "human": 0, "random": 0})
+    _entry(run, 0).unlink()
+    _entry(run, 1).unlink()
+
+    with pytest.raises(ValueError, match="chain breaks at entry 0"):
+        record_draft(run, _draft("model", 0))
+
+
+def test_report_pins_the_ledger_head(run: Path) -> None:
+    _fill(run, {"model": 0, "human": 0, "random": 0})
+    evaluate_proposer_ledger(run)
+    last = sorted((run / "trials").iterdir())[-1]
+    published = json.loads((run / "report.json").read_text())
+    assert published["ledger_head_sha256"] == sha256(last.read_bytes()).hexdigest()
+
+    raw = json.loads(last.read_text())
+    last.write_text(json.dumps({**raw, "verdict": "passed"}))
+    with pytest.raises(ValueError, match="no longer matches its published report"):
+        load_proposals(run)
+
+
+def test_ledger_is_closed_once_scored(run: Path) -> None:
+    _fill(run, {"model": 0, "human": 0, "random": 0})
+    evaluate_proposer_ledger(run)
+    entries = sorted((run / "trials").iterdir())
+
+    with pytest.raises(ValueError, match="already scored"):
+        record_draft(run, _draft("human", 99))
+    assert sorted((run / "trials").iterdir()) == entries
+
+
+def test_crash_before_link_does_not_wedge_the_path(tmp_path: Path) -> None:
+    target = tmp_path / "record.json"
+    crash = (
+        "import os, sys; from pathlib import Path; from quant._json import publish;"
+        "os.link = lambda *_: os._exit(3); publish(Path(sys.argv[1]), {'attempt': 1})"
+    )
+    assert subprocess.run([sys.executable, "-c", crash, str(target)]).returncode == 3
+    assert not target.exists()
+    assert [path.suffix for path in tmp_path.iterdir()] == [".pending"]
+
+    publish(target, {"attempt": 2})
+    assert json.loads(target.read_text()) == {"attempt": 2}
+
+
+def test_publish_syncs_the_file_and_its_directory(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    synced: list[bool] = []
+    fsync = os.fsync
+
+    def record(fd: int) -> None:
+        synced.append(stat.S_ISDIR(os.fstat(fd).st_mode))
+        fsync(fd)
+
+    monkeypatch.setattr(os, "fsync", record)
+
+    publish(tmp_path / "record.json", {})
+
+    assert synced == [False, True]
 
 
 def test_report_is_published_once(run: Path) -> None:
@@ -131,6 +217,9 @@ def test_edited_declaration_is_rejected(run: Path) -> None:
         ({"drafted_at_ms": 999}, "drafted before the study was declared"),
         ({"model": "model-z"}, "undeclared model"),
         ({"falsifier": " "}, "lacks a hypothesis, mechanism or falsifier"),
+        ({"cost_usd": Decimal("Infinity")}, "invalid token or Decimal cost accounting"),
+        ({"cost_usd": Decimal("NaN")}, "invalid token or Decimal cost accounting"),
+        ({"drafted_at_ms": 10**15}, "dated in the future"),
     ],
 )
 def test_rejects_invalid_model_draft(run: Path, change: dict[str, object], message: str) -> None:
@@ -154,6 +243,8 @@ def test_rejects_inconsistent_review(run: Path) -> None:
     assert not (run / "trials" / "model-0.review.json").exists()
 
 
-def test_review_requires_a_recorded_draft(run: Path) -> None:
-    with pytest.raises(FileNotFoundError):
-        record_review(run, "human-0", "accepted", "passed")
+@pytest.mark.parametrize("proposal_id", ["human-0", "../escape"])
+def test_review_requires_a_recorded_draft(run: Path, proposal_id: str) -> None:
+    with pytest.raises(ValueError, match="has no recorded draft"):
+        record_review(run, proposal_id, "accepted", "passed")
+    assert list((run / "trials").iterdir()) == []

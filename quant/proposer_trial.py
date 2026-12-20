@@ -121,7 +121,8 @@ def check_proposal(declaration: ProposerStudyDeclaration, p: Proposal) -> None:
         raise ValueError(f"{p.proposal_id} lacks a hypothesis, mechanism or falsifier")
     if (p.review == "accepted") != (p.verdict is not None):
         raise ValueError(f"{p.proposal_id}: only accepted proposals enter the gates, and all of them must")
-    if type(p.tokens) is not int or p.tokens < 0 or not isinstance(p.cost_usd, Decimal) or p.cost_usd < 0:
+    tokens_ok = type(p.tokens) is int and p.tokens >= 0
+    if not (tokens_ok and isinstance(p.cost_usd, Decimal) and p.cost_usd.is_finite() and p.cost_usd >= 0):
         raise ValueError(f"{p.proposal_id} has invalid token or Decimal cost accounting")
     if p.arm == "model" and p.model not in declaration.models:
         raise ValueError(f"{p.proposal_id} used an undeclared model")
