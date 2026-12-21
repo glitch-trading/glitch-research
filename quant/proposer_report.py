@@ -1,12 +1,25 @@
 from __future__ import annotations
 
-from quant.proposer_trial import ARMS, CONTROLS, ProposerStudyDeclaration, ProposerStudyReport, decide
+from quant.proposer_trial import ARMS, CONTROLS, ProposerStudyDeclaration, ProposerStudyReport, compare, decide
 
 _REASONS = {
     "adopt": "the model arm beat both controls by at least the declared minimum lift at the declared alpha",
-    "adopt_for_ideation_only": "the model arm beat both controls on point estimate but not by the declared margin",
     "do_not_build": "no measurable benefit: the model arm did not beat both controls",
 }
+
+
+def _reason(declaration: ProposerStudyDeclaration, report: ProposerStudyReport) -> str:
+    if report.decision != "adopt_for_ideation_only":
+        return _REASONS[report.decision]
+    missed = [
+        cause
+        for cause, failed in (
+            ("not by the declared minimum lift", any(c.lift < declaration.minimum_lift for c in report.comparisons)),
+            ("not significantly at the declared alpha", any(c.p_value > declaration.alpha for c in report.comparisons)),
+        )
+        if failed
+    ]
+    return "the model arm beat both controls on point estimate but " + " and ".join(missed)
 
 
 def _usd(value: object) -> str:
@@ -18,12 +31,14 @@ def render_proposer_report(declaration: ProposerStudyDeclaration, report: Propos
         raise ValueError("the report was scored under a different study declaration")
     if tuple(a.arm for a in report.arms) != ARMS or tuple(c.control for c in report.comparisons) != CONTROLS:
         raise ValueError("expected one result per arm and one comparison per control, in the declared order")
+    if report.comparisons != compare(report.arms):
+        raise ValueError("the recorded comparisons do not follow from the arm results")
     if report.decision != decide(declaration, report.comparisons):
         raise ValueError("the recorded decision does not follow from the comparisons")
     lines = [
         "# Proposer study: decision record",
         "",
-        f"Decision: **{report.decision}**. Reason: {_REASONS[report.decision]}.",
+        f"Decision: **{report.decision}**. Reason: {_reason(declaration, report)}.",
         "",
         "## Frozen declaration",
         "",

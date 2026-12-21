@@ -166,11 +166,8 @@ def decide(declaration: ProposerStudyDeclaration, comparisons: tuple[ControlComp
     return "do_not_build"
 
 
-def evaluate_proposer_study(
-    declaration: ProposerStudyDeclaration, proposals: tuple[Proposal, ...]
-) -> ProposerStudyReport:
-    _check(declaration, proposals)
-    results = {arm: _arm(arm, proposals) for arm in ARMS}
+def compare(arms: tuple[ArmResult, ...]) -> tuple[ControlComparison, ...]:
+    results = {a.arm: a for a in arms}
     model = results["model"]
     comparisons = []
     for control in CONTROLS:
@@ -181,7 +178,13 @@ def evaluate_proposer_study(
         ]
         p_value = float(fisher_exact(table, alternative="greater").pvalue)
         comparisons.append(ControlComparison(control, model.validated_per_trial - other.validated_per_trial, p_value))
+    return tuple(comparisons)
 
-    return ProposerStudyReport(
-        declaration.sha256, tuple(results.values()), tuple(comparisons), decide(declaration, tuple(comparisons))
-    )
+
+def evaluate_proposer_study(
+    declaration: ProposerStudyDeclaration, proposals: tuple[Proposal, ...]
+) -> ProposerStudyReport:
+    _check(declaration, proposals)
+    arms = tuple(_arm(arm, proposals) for arm in ARMS)
+    comparisons = compare(arms)
+    return ProposerStudyReport(declaration.sha256, arms, comparisons, decide(declaration, comparisons))
