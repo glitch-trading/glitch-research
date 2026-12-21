@@ -5,10 +5,7 @@ from dataclasses import dataclass
 from decimal import Decimal
 from fractions import Fraction
 
-
-def _validate_receipt_ms(value: int) -> None:
-    if type(value) is not int or value < 0:
-        raise ValueError("expected a nonnegative integer timestamp in milliseconds")
+from quant._json import milliseconds
 
 
 def _validate_positive_decimal(value: Decimal, field: str) -> None:
@@ -48,7 +45,7 @@ class BookUpdate:
     asks: tuple[BookLevel, ...]
 
     def __post_init__(self) -> None:
-        _validate_receipt_ms(self.received_ms)
+        milliseconds(self.received_ms)
         if not self.bids or not self.asks or self.bids[0].price >= self.asks[0].price:
             raise ValueError("expected nonempty bid and ask queues with an uncrossed spread")
         if any(near.price <= far.price for near, far in zip(self.bids, self.bids[1:])) or any(
@@ -64,7 +61,7 @@ class SignedTrade:
     size: Decimal
 
     def __post_init__(self) -> None:
-        _validate_receipt_ms(self.received_ms)
+        milliseconds(self.received_ms)
         _validate_positive_decimal(self.size, "trade size")
 
 
@@ -129,7 +126,7 @@ def order_flow_features(
     snapshots: Iterable[BookUpdate],
     trades: Iterable[SignedTrade],
 ) -> OrderFlowFeatures:
-    _validate_receipt_ms(as_of_ms)
+    milliseconds(as_of_ms)
     cutoff_ms = as_of_ms - window.delay_ms
     start_ms = cutoff_ms - window.window_ms
     bbo_ofi = _book_imbalance(bbo, start_ms, cutoff_ms, depth=1, approximate=False)

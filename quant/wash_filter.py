@@ -9,6 +9,8 @@ from typing import Literal
 from scipy.sparse import csr_matrix  # type: ignore[import-untyped]
 from scipy.sparse.csgraph import connected_components  # type: ignore[import-untyped]
 
+from quant._json import milliseconds
+
 Variant = Literal["filter_off", "filter_on"]
 TakerSide = Literal["buy", "sell"]
 FlagReason = Literal["self_counterparty", "closed_cluster"]
@@ -17,11 +19,6 @@ FlagReason = Literal["self_counterparty", "closed_cluster"]
 def _validate_identifier(value: str) -> None:
     if not isinstance(value, str) or not value or any(character.isspace() for character in value):
         raise ValueError("expected a nonempty identifier without whitespace")
-
-
-def _validate_timestamp(value: int) -> None:
-    if type(value) is not int or value < 0:
-        raise ValueError("expected a nonnegative integer timestamp in milliseconds")
 
 
 def _validate_amount(value: Decimal) -> None:
@@ -45,7 +42,7 @@ class Fill:
     def __post_init__(self) -> None:
         for value in (self.fill_id, self.outcome_id, self.maker, self.taker):
             _validate_identifier(value)
-        _validate_timestamp(self.timestamp_ms)
+        milliseconds(self.timestamp_ms)
         _validate_amount(self.shares)
         if self.shares == 0:
             raise ValueError("expected positive fill shares")
@@ -76,8 +73,8 @@ class WashDeclaration:
 
     def __post_init__(self) -> None:
         _validate_identifier(self.outcome_id)
-        _validate_timestamp(self.start_ms)
-        _validate_timestamp(self.end_ms)
+        milliseconds(self.start_ms)
+        milliseconds(self.end_ms)
         _validate_amount(self.min_cluster_shares)
         _validate_amount(self.max_net_fraction)
         if self.start_ms >= self.end_ms or self.min_cluster_shares == 0 or self.max_net_fraction >= 1:

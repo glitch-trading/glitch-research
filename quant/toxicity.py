@@ -7,7 +7,8 @@ from decimal import Decimal
 from fractions import Fraction
 from typing import Literal
 
-from quant.order_flow import _validate_positive_decimal, _validate_receipt_ms
+from quant._json import milliseconds
+from quant.order_flow import _validate_positive_decimal
 
 Feature = Literal["vpin", "trade_count", "realized_variance"]
 FEATURES: tuple[Feature, ...] = ("vpin", "trade_count", "realized_variance")
@@ -28,7 +29,7 @@ class Declaration:
 
     def __post_init__(self) -> None:
         _validate_positive_decimal(self.bucket_size, "bucket size")
-        _validate_receipt_ms(self.evaluation_start_ms)
+        milliseconds(self.evaluation_start_ms)
         for setting in (self.rolling_buckets, self.trailing_windows, self.window_ms):
             if type(setting) is not int or setting <= 0:
                 raise ValueError("expected positive integer bucket count, threshold history and window duration")
@@ -45,7 +46,7 @@ class Trade:
     buy_fraction: Decimal
 
     def __post_init__(self) -> None:
-        _validate_receipt_ms(self.received_ms)
+        milliseconds(self.received_ms)
         _validate_positive_decimal(self.size, "trade size")
         if (
             not isinstance(self.buy_fraction, Decimal)
@@ -63,7 +64,7 @@ class Window:
     markout_side: Literal[-1, 1]
 
     def __post_init__(self) -> None:
-        _validate_receipt_ms(self.start_ms)
+        milliseconds(self.start_ms)
         if len(self.prices) < 2:
             raise ValueError("expected opening and closing prices")
         if type(self.markout_side) is not int or self.markout_side not in (-1, 1):

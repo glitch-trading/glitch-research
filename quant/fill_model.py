@@ -6,6 +6,8 @@ from decimal import Decimal
 from fractions import Fraction
 from typing import Literal
 
+from quant._json import milliseconds
+
 EventKind = Literal["quote_touch", "trade_at_level", "trade_through", "level_cancellation", "midpoint"]
 InputProvenance = Literal["synthetic", "exploratory"]
 
@@ -17,7 +19,7 @@ class Event:
     amount: Decimal | None
 
     def __post_init__(self) -> None:
-        _timestamp(self.time_ms)
+        milliseconds(self.time_ms)
         if self.kind == "quote_touch":
             if self.amount is not None:
                 raise ValueError("expected no quantity or price on a quote touch")
@@ -39,12 +41,12 @@ class Episode:
     events: tuple[Event, ...]
 
     def __post_init__(self) -> None:
-        _timestamp(self.start_ms)
-        _timestamp(self.end_ms)
+        milliseconds(self.start_ms)
+        milliseconds(self.end_ms)
         if self.end_ms <= self.start_ms:
             raise ValueError("expected tape coverage after order entry")
         if self.cancel_ms is not None:
-            _timestamp(self.cancel_ms)
+            milliseconds(self.cancel_ms)
             if not self.start_ms <= self.cancel_ms <= self.end_ms:
                 raise ValueError("expected order cancellation within tape coverage")
         if self.side not in ("buy", "sell"):
@@ -83,7 +85,7 @@ class Declaration:
     grid: tuple[GridPoint, ...]
 
     def __post_init__(self) -> None:
-        _timestamp(self.evaluation_start_ms)
+        milliseconds(self.evaluation_start_ms)
         _positive_duration(self.markout_lag_ms)
         if self.input_provenance not in ("synthetic", "exploratory"):
             raise ValueError("expected synthetic or exploratory input provenance")
@@ -126,11 +128,6 @@ class Report:
 
 def _finite(value: Decimal) -> bool:
     return isinstance(value, Decimal) and value.is_finite()
-
-
-def _timestamp(value: int) -> None:
-    if type(value) is not int or value < 0:
-        raise ValueError("expected a nonnegative integer timestamp in milliseconds")
 
 
 def _positive_duration(value: int) -> None:
