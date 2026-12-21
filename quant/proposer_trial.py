@@ -142,19 +142,28 @@ def _check(declaration: ProposerStudyDeclaration, proposals: tuple[Proposal, ...
         raise ValueError("model spend exceeded the declared budget")
 
 
-def _arm(arm: Arm, proposals: tuple[Proposal, ...]) -> ArmResult:
-    rows = [p for p in proposals if p.arm == arm]
-    validated = sum(p.verdict == "passed" for p in rows)
-    cost = sum((p.cost_usd for p in rows), Decimal(0))
+def arm_result(arm: Arm, trials: int, accepted: int, validated: int, tokens: int, cost: Decimal) -> ArmResult:
     return ArmResult(
         arm=arm,
-        trials=len(rows),
-        accepted=sum(p.review == "accepted" for p in rows),
+        trials=trials,
+        accepted=accepted,
         validated=validated,
-        validated_per_trial=Fraction(validated, len(rows)),
-        tokens=sum(p.tokens for p in rows),
+        validated_per_trial=Fraction(validated, trials),
+        tokens=tokens,
         cost_usd=cost,
         cost_per_validated_usd=cost / validated if validated else None,
+    )
+
+
+def _arm(arm: Arm, proposals: tuple[Proposal, ...]) -> ArmResult:
+    rows = [p for p in proposals if p.arm == arm]
+    return arm_result(
+        arm,
+        trials=len(rows),
+        accepted=sum(p.review == "accepted" for p in rows),
+        validated=sum(p.verdict == "passed" for p in rows),
+        tokens=sum(p.tokens for p in rows),
+        cost=sum((p.cost_usd for p in rows), Decimal(0)),
     )
 
 

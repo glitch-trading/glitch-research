@@ -2,12 +2,13 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import replace
+from decimal import Decimal
 from fractions import Fraction
 
 import pytest
 
 from quant.proposer_report import render_proposer_report
-from quant.proposer_trial import ControlComparison, evaluate_proposer_study
+from quant.proposer_trial import ArmResult, ControlComparison, compare, decide, evaluate_proposer_study
 from quant.proposer_trial_test import DECLARATION, _study
 
 
@@ -73,3 +74,23 @@ def test_an_edited_comparison_is_rejected(edit: Callable[[ControlComparison], Co
     assert report.decision == "adopt"
     with pytest.raises(ValueError, match="comparisons do not follow"):
         render_proposer_report(DECLARATION, replace(report, comparisons=comparisons))
+
+
+@pytest.mark.parametrize(
+    "edit",
+    [
+        lambda a: replace(a, validated_per_trial=Fraction(9, 10)),
+        lambda a: replace(a, cost_per_validated_usd=Decimal("0.01")),
+        lambda a: replace(a, trials=9, validated_per_trial=Fraction(a.validated, 9)),
+    ],
+    ids=["rate", "cost-per-validated", "trials"],
+)
+def test_an_arm_whose_derived_fields_do_not_follow_from_its_counts_is_rejected(
+    edit: Callable[[ArmResult], ArmResult],
+) -> None:
+    report = evaluate_proposer_study(DECLARATION, _study(1, 1, 0))
+    arms = (edit(report.arms[0]), *report.arms[1:])
+    forged = replace(report, arms=arms, comparisons=compare(arms))
+    forged = replace(forged, decision=decide(DECLARATION, forged.comparisons))
+    with pytest.raises(ValueError, match="do not follow from its counts"):
+        render_proposer_report(DECLARATION, forged)

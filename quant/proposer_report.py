@@ -1,6 +1,14 @@
 from __future__ import annotations
 
-from quant.proposer_trial import ARMS, CONTROLS, ProposerStudyDeclaration, ProposerStudyReport, compare, decide
+from quant.proposer_trial import (
+    ARMS,
+    CONTROLS,
+    ProposerStudyDeclaration,
+    ProposerStudyReport,
+    arm_result,
+    compare,
+    decide,
+)
 
 _REASONS = {
     "adopt": "the model arm beat both controls by at least the declared minimum lift at the declared alpha",
@@ -31,6 +39,11 @@ def render_proposer_report(declaration: ProposerStudyDeclaration, report: Propos
         raise ValueError("the report was scored under a different study declaration")
     if tuple(a.arm for a in report.arms) != ARMS or tuple(c.control for c in report.comparisons) != CONTROLS:
         raise ValueError("expected one result per arm and one comparison per control, in the declared order")
+    for a in report.arms:
+        if a.trials != declaration.trials_per_arm or a != arm_result(
+            a.arm, a.trials, a.accepted, a.validated, a.tokens, a.cost_usd
+        ):
+            raise ValueError(f"the {a.arm} arm's derived fields do not follow from its counts")
     if report.comparisons != compare(report.arms):
         raise ValueError("the recorded comparisons do not follow from the arm results")
     if report.decision != decide(declaration, report.comparisons):
