@@ -51,6 +51,10 @@ def render_proposer_report(declaration: ProposerStudyDeclaration, report: Propos
                 f"the {a.arm} arm records accepted={a.accepted}, validated={a.validated} of {a.trials} trials; "
                 "expected 0 <= validated <= accepted <= trials"
             )
+        if a.cost_usd < 0:
+            raise ValueError(f"the {a.arm} arm records cost {_usd(a.cost_usd)}; expected a nonnegative cost")
+        if a.arm in CONTROLS and (a.tokens or a.cost_usd):
+            raise ValueError(f"the {a.arm} arm is a control but records model usage")
     spend = sum((a.cost_usd for a in report.arms), Decimal(0))
     if spend > declaration.cost_budget_usd:
         raise ValueError(f"spend {_usd(spend)} exceeds the declared budget {_usd(declaration.cost_budget_usd)}")

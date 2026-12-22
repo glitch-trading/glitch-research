@@ -104,8 +104,8 @@ def test_an_arm_whose_derived_fields_do_not_follow_from_its_counts_is_rejected(
         render_proposer_report(DECLARATION, forged)
 
 
-def _forge(report: ProposerStudyReport, model: ArmResult) -> ProposerStudyReport:
-    arms = (model, *report.arms[1:])
+def _forge(report: ProposerStudyReport, *leading: ArmResult) -> ProposerStudyReport:
+    arms = (*leading, *report.arms[len(leading) :])
     comparisons = compare(arms)
     return replace(report, arms=arms, comparisons=comparisons, decision=decide(DECLARATION, comparisons))
 
@@ -151,3 +151,25 @@ def test_spend_at_the_declared_budget_still_renders() -> None:
     )
     assert "Decision: **adopt**." in text
     assert "| model | 10 | 10 | 8 | 4/5 | 10000 | $5 | $0.625 |" in text
+
+
+def test_a_negative_arm_cost_is_rejected() -> None:
+    report = evaluate_proposer_study(DECLARATION, _study(8, 1, 0))
+    model, human = report.arms[:2]
+    forged = _forge(
+        report,
+        arm_result("model", model.trials, model.accepted, model.validated, model.tokens, Decimal(6)),
+        arm_result("human", human.trials, human.accepted, human.validated, human.tokens, Decimal(-1)),
+    )
+    assert forged.decision == "adopt"
+    with pytest.raises(ValueError, match=r"the human arm records cost \$-1"):
+        render_proposer_report(DECLARATION, forged)
+
+
+@pytest.mark.parametrize(("tokens", "cost"), [(0, Decimal("0.01")), (1, Decimal(0))], ids=["cost", "tokens"])
+def test_a_control_arm_with_model_usage_is_rejected(tokens: int, cost: Decimal) -> None:
+    report = evaluate_proposer_study(DECLARATION, _study(8, 1, 0))
+    model, human = report.arms[:2]
+    forged = _forge(report, model, arm_result("human", human.trials, human.accepted, human.validated, tokens, cost))
+    with pytest.raises(ValueError, match="the human arm is a control but records model usage"):
+        render_proposer_report(DECLARATION, forged)
