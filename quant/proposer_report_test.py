@@ -8,7 +8,15 @@ from fractions import Fraction
 import pytest
 
 from quant.proposer_report import render_proposer_report
-from quant.proposer_trial import ArmResult, ControlComparison, compare, decide, evaluate_proposer_study
+from quant.proposer_trial import (
+    ArmResult,
+    ControlComparison,
+    ProposerStudyReport,
+    arm_result,
+    compare,
+    decide,
+    evaluate_proposer_study,
+)
 from quant.proposer_trial_test import DECLARATION, _study
 
 
@@ -94,3 +102,52 @@ def test_an_arm_whose_derived_fields_do_not_follow_from_its_counts_is_rejected(
     forged = replace(forged, decision=decide(DECLARATION, forged.comparisons))
     with pytest.raises(ValueError, match="do not follow from its counts"):
         render_proposer_report(DECLARATION, forged)
+
+
+def _forge(report: ProposerStudyReport, model: ArmResult) -> ProposerStudyReport:
+    arms = (model, *report.arms[1:])
+    comparisons = compare(arms)
+    return replace(report, arms=arms, comparisons=comparisons, decision=decide(DECLARATION, comparisons))
+
+
+@pytest.mark.parametrize(
+    ("accepted", "validated"),
+    [(3, 4), (11, 2), (-1, 0)],
+    ids=["over-accepted", "over-trials", "negative"],
+)
+def test_an_arm_with_inconsistent_counts_is_rejected(accepted: int, validated: int) -> None:
+    report = evaluate_proposer_study(DECLARATION, _study(1, 1, 0))
+    model = report.arms[0]
+    forged = _forge(report, arm_result("model", model.trials, accepted, validated, model.tokens, model.cost_usd))
+    with pytest.raises(ValueError, match=rf"accepted={accepted}, validated={validated}"):
+        render_proposer_report(DECLARATION, forged)
+
+
+def test_the_reproduced_inconsistent_adopt_is_rejected() -> None:
+    report = evaluate_proposer_study(DECLARATION, _study(1, 1, 0))
+    model = report.arms[0]
+    forged = _forge(report, arm_result("model", model.trials, 0, 9, model.tokens, model.cost_usd))
+    assert forged.decision == "adopt"
+    with pytest.raises(ValueError, match="accepted=0, validated=9"):
+        render_proposer_report(DECLARATION, forged)
+
+
+def test_spend_over_the_declared_budget_is_rejected() -> None:
+    report = evaluate_proposer_study(DECLARATION, _study(8, 1, 0))
+    model = report.arms[0]
+    over = DECLARATION.cost_budget_usd + Decimal("0.01")
+    forged = _forge(report, arm_result("model", model.trials, model.accepted, model.validated, model.tokens, over))
+    with pytest.raises(ValueError, match=r"spend \$5.01 exceeds the declared budget \$5"):
+        render_proposer_report(DECLARATION, forged)
+
+
+def test_spend_at_the_declared_budget_still_renders() -> None:
+    report = evaluate_proposer_study(DECLARATION, _study(8, 1, 0))
+    model = report.arms[0]
+    at = DECLARATION.cost_budget_usd
+    text = render_proposer_report(
+        DECLARATION,
+        _forge(report, arm_result("model", model.trials, model.accepted, model.validated, model.tokens, at)),
+    )
+    assert "Decision: **adopt**." in text
+    assert "| model | 10 | 10 | 8 | 4/5 | 10000 | $5 | $0.625 |" in text
