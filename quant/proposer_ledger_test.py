@@ -21,7 +21,8 @@ from quant.proposer_ledger import (
     record_draft,
     record_review,
 )
-from quant.proposer_trial import Arm, check_prompt, evaluate_proposer_study
+from quant.proposer_gates import GateRun
+from quant.proposer_trial import Arm, ProposerStudyReport, check_prompt, evaluate_proposer_study
 from quant.proposer_trial_test import DECLARATION
 
 PROMPT_SHA256 = check_prompt("propose one funding drift study", ("held-out sharpe",))
@@ -60,10 +61,25 @@ def _fill(run: Path, passed: dict[Arm, int], rejected: int = 0) -> None:
                 record_review(run, f"{arm}-{index}", "accepted", "passed" if index < wins else "failed")
 
 
+GATES = "ab" * 32
+
+
+def _gate_runs(run: Path) -> tuple[GateRun, ...]:
+    return tuple(
+        GateRun(p.proposal_id, GATES, 10_000, 20_000, p.verdict)
+        for p in load_proposals(run)
+        if p.review == "accepted" and p.verdict is not None
+    )
+
+
+def _score(run: Path) -> ProposerStudyReport:
+    return evaluate_proposer_ledger(run, _gate_runs(run))
+
+
 def test_ledger_report_matches_in_memory_scoring(run: Path) -> None:
     _fill(run, {"model": 3, "human": 1, "random": 0}, rejected=4)
 
-    report = evaluate_proposer_ledger(run)
+    report = _score(run)
 
     assert report == evaluate_proposer_study(DECLARATION, load_proposals(run))
     model = report.arms[0]
@@ -73,6 +89,39 @@ def test_ledger_report_matches_in_memory_scoring(run: Path) -> None:
     assert published["declaration_sha256"] == DECLARATION.sha256
     assert published["decision"] == report.decision
     assert published["arms"][0]["cost_usd"] == "2.50"
+    assert published["gate_runs"][0] == {
+        "proposal_id": "model-0",
+        "gates_sha256": GATES,
+        "window_start_ms": 10_000,
+        "window_end_ms": 20_000,
+        "verdict": "passed",
+    }
+
+
+@pytest.mark.parametrize(
+    ("changes", "message"),
+    [
+        ({"gates_sha256": "cd" * 32}, "same gates and window"),
+        ({"window_end_ms": 21_000}, "same gates and window"),
+        ({"verdict": "passed"}, "recorded verdict differs"),
+    ],
+)
+def test_scoring_refuses_arms_run_under_different_gates(run: Path, changes: dict[str, object], message: str) -> None:
+    _fill(run, {"model": 3, "human": 1, "random": 0})
+    runs = tuple(replace(r, **changes) if r.proposal_id == "random-0" else r for r in _gate_runs(run))  # type: ignore[arg-type]
+
+    with pytest.raises(ValueError, match=message):
+        evaluate_proposer_ledger(run, runs)
+    assert not (run / "report.json").exists()
+    _score(run)
+
+
+def test_scoring_refuses_an_accepted_trial_with_no_gate_run(run: Path) -> None:
+    _fill(run, {"model": 3, "human": 1, "random": 0})
+
+    with pytest.raises(ValueError, match="1 accepted proposal.*no gate run: human-0"):
+        evaluate_proposer_ledger(run, tuple(r for r in _gate_runs(run) if r.proposal_id != "human-0"))
+    assert not (run / "report.json").exists()
 
 
 def test_unreviewed_draft_blocks_scoring(run: Path) -> None:
@@ -80,7 +129,7 @@ def test_unreviewed_draft_blocks_scoring(run: Path) -> None:
     record_draft(run, _draft("model", 99))
 
     with pytest.raises(ValueError, match="1 drafted trial\\(s\\) await review: model-99"):
-        evaluate_proposer_ledger(run)
+        _score(run)
     assert not (run / "report.json").exists()
 
 
@@ -90,7 +139,7 @@ def test_extra_reviewed_draft_still_counts(run: Path) -> None:
     record_review(run, "model-99", "rejected", None)
 
     with pytest.raises(ValueError, match="exactly 10 trials in the model arm"):
-        evaluate_proposer_ledger(run)
+        _score(run)
 
 
 def test_drafts_and_reviews_cannot_be_rewritten(run: Path) -> None:
@@ -119,7 +168,7 @@ def test_edited_entry_breaks_the_chain(run: Path) -> None:
     review.write_text(json.dumps({**raw, "verdict": "passed"}))
 
     with pytest.raises(ValueError, match="chain breaks at entry 2"):
-        evaluate_proposer_ledger(run)
+        _score(run)
     with pytest.raises(ValueError, match="chain breaks at entry 2"):
         record_draft(run, _draft("human", 99))
 
@@ -135,7 +184,7 @@ def test_deleted_entries_break_the_chain(run: Path) -> None:
 
 def test_report_pins_the_ledger_head(run: Path) -> None:
     _fill(run, {"model": 0, "human": 0, "random": 0})
-    evaluate_proposer_ledger(run)
+    _score(run)
     last = sorted((run / "trials").iterdir())[-1]
     published = json.loads((run / "report.json").read_text())
     assert published["ledger_head_sha256"] == sha256(last.read_bytes()).hexdigest()
@@ -148,7 +197,7 @@ def test_report_pins_the_ledger_head(run: Path) -> None:
 
 def test_ledger_is_closed_once_scored(run: Path) -> None:
     _fill(run, {"model": 0, "human": 0, "random": 0})
-    evaluate_proposer_ledger(run)
+    _score(run)
     entries = sorted((run / "trials").iterdir())
 
     with pytest.raises(ValueError, match="already scored"):
@@ -187,10 +236,10 @@ def test_publish_syncs_the_file_and_its_directory(tmp_path: Path, monkeypatch: p
 
 def test_report_is_published_once(run: Path) -> None:
     _fill(run, {"model": 0, "human": 0, "random": 0})
-    evaluate_proposer_ledger(run)
+    _score(run)
 
     with pytest.raises(FileExistsError):
-        evaluate_proposer_ledger(run)
+        _score(run)
 
 
 def test_study_cannot_be_declared_twice(run: Path) -> None:
@@ -266,7 +315,7 @@ def test_review_without_a_draft_is_rejected(run: Path) -> None:
     _forge(run, _review("human-99"))
 
     with pytest.raises(ValueError, match="'human-99' has no earlier draft"):
-        evaluate_proposer_ledger(run)
+        _score(run)
 
 
 def test_review_before_its_draft_is_rejected(run: Path) -> None:
