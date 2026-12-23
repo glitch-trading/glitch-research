@@ -17,13 +17,16 @@ from quant.proposer_ledger import (
     Draft,
     declare_proposer_study,
     evaluate_proposer_ledger,
+    load_gate_runs,
     load_proposals,
     record_draft,
+    record_gate_run,
     record_review,
 )
 from quant.proposer_gates import GateRun
+from quant.proposer_report import render_proposer_report
 from quant.proposer_trial import Arm, ProposerStudyReport, check_prompt, evaluate_proposer_study
-from quant.proposer_trial_test import DECLARATION
+from quant.proposer_trial_test import DECLARATION, GATES
 
 PROMPT_SHA256 = check_prompt("propose one funding drift study", ("held-out sharpe",))
 
@@ -51,29 +54,25 @@ def run(tmp_path: Path) -> Path:
     return path
 
 
-def _fill(run: Path, passed: dict[Arm, int], rejected: int = 0) -> None:
+def _gate_run(arm: Arm, index: int, verdict: str) -> GateRun:
+    return GateRun(f"{arm}-{index}", arm, GATES, 10_000, 20_000, verdict)  # type: ignore[arg-type]
+
+
+def _fill(run: Path, passed: dict[Arm, int], rejected: int = 0, skip: str | None = None) -> None:
     for arm, wins in passed.items():
         for index in range(DECLARATION.trials_per_arm):
             record_draft(run, _draft(arm, index))
             if arm == "model" and index >= DECLARATION.trials_per_arm - rejected:
                 record_review(run, f"{arm}-{index}", "rejected", None)
-            else:
-                record_review(run, f"{arm}-{index}", "accepted", "passed" if index < wins else "failed")
-
-
-GATES = "ab" * 32
-
-
-def _gate_runs(run: Path) -> tuple[GateRun, ...]:
-    return tuple(
-        GateRun(p.proposal_id, GATES, 10_000, 20_000, p.verdict)
-        for p in load_proposals(run)
-        if p.review == "accepted" and p.verdict is not None
-    )
+                continue
+            verdict = "passed" if index < wins else "failed"
+            record_review(run, f"{arm}-{index}", "accepted", verdict)  # type: ignore[arg-type]
+            if f"{arm}-{index}" != skip:
+                record_gate_run(run, _gate_run(arm, index, verdict))
 
 
 def _score(run: Path) -> ProposerStudyReport:
-    return evaluate_proposer_ledger(run, _gate_runs(run))
+    return evaluate_proposer_ledger(run)
 
 
 def test_ledger_report_matches_in_memory_scoring(run: Path) -> None:
@@ -81,7 +80,7 @@ def test_ledger_report_matches_in_memory_scoring(run: Path) -> None:
 
     report = _score(run)
 
-    assert report == evaluate_proposer_study(DECLARATION, load_proposals(run))
+    assert report == evaluate_proposer_study(DECLARATION, load_proposals(run), load_gate_runs(run))
     model = report.arms[0]
     assert (model.trials, model.accepted, model.validated) == (10, 6, 3)
     assert model.cost_usd == Decimal("2.50")
@@ -91,6 +90,7 @@ def test_ledger_report_matches_in_memory_scoring(run: Path) -> None:
     assert published["arms"][0]["cost_usd"] == "2.50"
     assert published["gate_runs"][0] == {
         "proposal_id": "model-0",
+        "arm": "model",
         "gates_sha256": GATES,
         "window_start_ms": 10_000,
         "window_end_ms": 20_000,
@@ -104,24 +104,75 @@ def test_ledger_report_matches_in_memory_scoring(run: Path) -> None:
         ({"gates_sha256": "cd" * 32}, "same gates and window"),
         ({"window_end_ms": 21_000}, "same gates and window"),
         ({"verdict": "passed"}, "recorded verdict differs"),
+        ({"arm": "human"}, "names a different arm"),
+        ({"gates_sha256": "AB" * 32}, "malformed gates hash"),
     ],
 )
-def test_scoring_refuses_arms_run_under_different_gates(run: Path, changes: dict[str, object], message: str) -> None:
-    _fill(run, {"model": 3, "human": 1, "random": 0})
-    runs = tuple(replace(r, **changes) if r.proposal_id == "random-0" else r for r in _gate_runs(run))  # type: ignore[arg-type]
+def test_a_gate_run_under_different_gates_is_not_recorded(run: Path, changes: dict[str, object], message: str) -> None:
+    _fill(run, {"model": 3, "human": 1, "random": 0}, skip="random-0")
+    entries = sorted((run / "trials").iterdir())
 
     with pytest.raises(ValueError, match=message):
-        evaluate_proposer_ledger(run, runs)
-    assert not (run / "report.json").exists()
+        record_gate_run(run, replace(_gate_run("random", 0, "failed"), **changes))  # type: ignore[arg-type]
+    assert sorted((run / "trials").iterdir()) == entries
+    record_gate_run(run, _gate_run("random", 0, "failed"))
     _score(run)
 
 
 def test_scoring_refuses_an_accepted_trial_with_no_gate_run(run: Path) -> None:
-    _fill(run, {"model": 3, "human": 1, "random": 0})
+    _fill(run, {"model": 3, "human": 1, "random": 0}, skip="human-0")
 
     with pytest.raises(ValueError, match="1 accepted proposal.*no gate run: human-0"):
-        evaluate_proposer_ledger(run, tuple(r for r in _gate_runs(run) if r.proposal_id != "human-0"))
+        _score(run)
     assert not (run / "report.json").exists()
+
+
+def test_a_gate_run_needs_an_accepted_review(run: Path) -> None:
+    record_draft(run, _draft("human", 0))
+    with pytest.raises(ValueError, match="human-0 entered the gates without an accepted proposal"):
+        record_gate_run(run, _gate_run("human", 0, "failed"))
+    record_draft(run, _draft("model", 0))
+    record_review(run, "model-0", "rejected", None)
+    with pytest.raises(ValueError, match="model-0 entered the gates without an accepted proposal"):
+        record_gate_run(run, _gate_run("model", 0, "failed"))
+    assert len(list((run / "trials").iterdir())) == 3
+
+
+def test_a_gate_run_cannot_be_recorded_twice(run: Path) -> None:
+    record_draft(run, _draft("human", 0))
+    record_review(run, "human-0", "accepted", "failed")
+    record_gate_run(run, _gate_run("human", 0, "failed"))
+
+    with pytest.raises(ValueError, match="human-0 already has a gate run"):
+        record_gate_run(run, _gate_run("human", 0, "failed"))
+
+
+def test_an_edited_gate_run_breaks_the_chain(run: Path) -> None:
+    _fill(run, {"model": 0, "human": 0, "random": 0})
+    gate_run = _entry(run, 2)
+    raw = json.loads(gate_run.read_text())
+    assert raw["kind"] == "gate_run"
+    gate_run.write_text(json.dumps({**raw, "gate_run": {**raw["gate_run"], "gates_sha256": "cd" * 32}}))
+
+    with pytest.raises(ValueError, match="chain breaks at entry 3"):
+        _score(run)
+
+
+def test_a_forged_gate_run_under_other_gates_blocks_scoring(run: Path) -> None:
+    _fill(run, {"model": 0, "human": 0, "random": 0}, skip="random-9")
+    _forge(run, {"kind": "gate_run", "gate_run": asdict(replace(_gate_run("random", 9, "failed"), window_end_ms=1))})
+
+    with pytest.raises(ValueError, match="random-9 has an empty or malformed window"):
+        _score(run)
+    assert not (run / "report.json").exists()
+
+
+def test_the_in_memory_path_renders_the_ledger_gates(run: Path) -> None:
+    _fill(run, {"model": 8, "human": 1, "random": 0})
+    report = evaluate_proposer_study(DECLARATION, load_proposals(run), load_gate_runs(run))
+
+    assert report == _score(run)
+    assert f"- gates sha256: `{GATES}`" in render_proposer_report(DECLARATION, report)
 
 
 def test_unreviewed_draft_blocks_scoring(run: Path) -> None:
@@ -175,8 +226,8 @@ def test_edited_entry_breaks_the_chain(run: Path) -> None:
 
 def test_deleted_entries_break_the_chain(run: Path) -> None:
     _fill(run, {"model": 0, "human": 0, "random": 0})
-    _entry(run, 0).unlink()
-    _entry(run, 1).unlink()
+    for seq in range(3):
+        _entry(run, seq).unlink()
 
     with pytest.raises(ValueError, match="chain breaks at entry 0"):
         record_draft(run, _draft("model", 0))
@@ -190,7 +241,7 @@ def test_report_pins_the_ledger_head(run: Path) -> None:
     assert published["ledger_head_sha256"] == sha256(last.read_bytes()).hexdigest()
 
     raw = json.loads(last.read_text())
-    last.write_text(json.dumps({**raw, "verdict": "passed"}))
+    last.write_text(json.dumps({**raw, "gate_run": {**raw["gate_run"], "verdict": "passed"}}))
     with pytest.raises(ValueError, match="no longer matches its published report"):
         load_proposals(run)
 
@@ -330,7 +381,7 @@ def test_duplicate_draft_is_rejected(run: Path) -> None:
     record_draft(run, _draft("human", 0))
     _forge(run, {"kind": "draft", "draft": asdict(replace(_draft("human", 0), falsifier="something easier"))})
 
-    with pytest.raises(ValueError, match="repeats a draft or review"):
+    with pytest.raises(ValueError, match="repeats a draft, review or gate run"):
         load_proposals(run)
 
 
@@ -339,7 +390,26 @@ def test_duplicate_review_is_rejected(run: Path) -> None:
     record_review(run, "human-0", "accepted", "failed")
     _forge(run, {**_review("human-0"), "verdict": "passed"})
 
-    with pytest.raises(ValueError, match="repeats a draft or review"):
+    with pytest.raises(ValueError, match="repeats a draft, review or gate run"):
+        load_proposals(run)
+
+
+def test_gate_run_before_its_review_is_rejected(run: Path) -> None:
+    record_draft(run, _draft("human", 0))
+    _forge(run, {"kind": "gate_run", "gate_run": asdict(_gate_run("human", 0, "failed"))})
+    record_review(run, "human-0", "accepted", "failed")
+
+    with pytest.raises(ValueError, match="gate run of 'human-0' has no earlier review"):
+        load_proposals(run)
+
+
+def test_duplicate_gate_run_is_rejected(run: Path) -> None:
+    record_draft(run, _draft("human", 0))
+    record_review(run, "human-0", "accepted", "failed")
+    record_gate_run(run, _gate_run("human", 0, "failed"))
+    _forge(run, {"kind": "gate_run", "gate_run": asdict(_gate_run("human", 0, "failed"))})
+
+    with pytest.raises(ValueError, match="repeats a draft, review or gate run"):
         load_proposals(run)
 
 

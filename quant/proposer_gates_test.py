@@ -5,19 +5,10 @@ from dataclasses import replace
 import pytest
 
 from quant.proposer_gates import GateRun, check_gate_parity
-from quant.proposer_trial import Proposal
-from quant.proposer_trial_test import _study
+from quant.proposer_trial_test import GATES, _gate_runs, _study
 
-GATES = "ab" * 32
 STUDY = _study(2, 1, 0, model_rejected=3)
-
-
-def _runs(proposals: tuple[Proposal, ...] = STUDY) -> tuple[GateRun, ...]:
-    return tuple(
-        GateRun(p.proposal_id, GATES, 10_000, 20_000, p.verdict)
-        for p in proposals
-        if p.review == "accepted" and p.verdict is not None
-    )
+RUNS = _gate_runs(STUDY)
 
 
 def _swap(runs: tuple[GateRun, ...], proposal_id: str, **changes: object) -> tuple[GateRun, ...]:
@@ -25,7 +16,7 @@ def _swap(runs: tuple[GateRun, ...], proposal_id: str, **changes: object) -> tup
 
 
 def test_accepts_every_arm_through_the_same_gates_and_window() -> None:
-    check_gate_parity(STUDY, _runs())
+    check_gate_parity(STUDY, RUNS)
 
 
 def test_accepts_a_study_where_nothing_was_accepted() -> None:
@@ -39,11 +30,11 @@ def test_accepts_a_study_where_nothing_was_accepted() -> None:
 )
 def test_rejects_a_control_run_under_different_gates_or_window(changes: dict[str, object]) -> None:
     with pytest.raises(ValueError, match="same gates and window"):
-        check_gate_parity(STUDY, _swap(_runs(), "random-0", **changes))
+        check_gate_parity(STUDY, _swap(RUNS, "random-0", **changes))
 
 
 def test_rejects_an_accepted_proposal_with_no_gate_run() -> None:
-    runs = tuple(r for r in _runs() if r.proposal_id != "human-0")
+    runs = tuple(r for r in RUNS if r.proposal_id != "human-0")
     with pytest.raises(ValueError, match="1 accepted proposal.*no gate run: human-0"):
         check_gate_parity(STUDY, runs)
 
@@ -51,20 +42,25 @@ def test_rejects_an_accepted_proposal_with_no_gate_run() -> None:
 def test_rejects_a_gate_run_for_a_rejected_or_unknown_proposal() -> None:
     rejected = next(p for p in STUDY if p.review == "rejected")
     for proposal_id in (rejected.proposal_id, "model-99"):
-        runs = (*_runs(), GateRun(proposal_id, GATES, 10_000, 20_000, "failed"))
+        runs = (*RUNS, GateRun(proposal_id, "model", GATES, 10_000, 20_000, "failed"))
         with pytest.raises(ValueError, match="without an accepted proposal"):
             check_gate_parity(STUDY, runs)
 
 
 def test_rejects_a_repeated_gate_run() -> None:
-    runs = _runs()
+    runs = RUNS
     with pytest.raises(ValueError, match="at most one gate run"):
         check_gate_parity(STUDY, (*runs, replace(runs[0], verdict="failed")))
 
 
+def test_rejects_a_gate_run_that_names_another_arm() -> None:
+    with pytest.raises(ValueError, match="names a different arm"):
+        check_gate_parity(STUDY, _swap(RUNS, "human-0", arm="model"))
+
+
 def test_rejects_a_recorded_verdict_that_differs_from_the_gate_run() -> None:
     with pytest.raises(ValueError, match="verdict differs"):
-        check_gate_parity(STUDY, _swap(_runs(), "model-0", verdict="failed"))
+        check_gate_parity(STUDY, _swap(RUNS, "model-0", verdict="failed"))
 
 
 @pytest.mark.parametrize(
@@ -77,11 +73,11 @@ def test_rejects_a_recorded_verdict_that_differs_from_the_gate_run() -> None:
     ],
 )
 def test_rejects_malformed_gate_runs(changes: dict[str, object], match: str) -> None:
-    runs = tuple(replace(r, **changes) for r in _runs())  # type: ignore[arg-type]
+    runs = tuple(replace(r, **changes) for r in RUNS)  # type: ignore[arg-type]
     with pytest.raises(ValueError, match=match):
         check_gate_parity(STUDY, runs)
 
 
 def test_rejects_duplicate_proposal_identifiers() -> None:
     with pytest.raises(ValueError, match="unique proposal identifiers"):
-        check_gate_parity((*STUDY, STUDY[0]), _runs())
+        check_gate_parity((*STUDY, STUDY[0]), RUNS)

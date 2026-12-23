@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from quant._json import publish
-from quant.proposer_gates import GateRun, check_gate_parity
+from quant.proposer_gates import GateRun, check_gate_run, check_same_gates
 from quant.proposer_trial import (
     Arm,
     Proposal,
@@ -97,6 +97,18 @@ def _reviews(entries: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
     return {e["proposal_id"]: e for e in entries if e["kind"] == "review"}
 
 
+def _gate_runs(entries: list[dict[str, Any]]) -> dict[str, GateRun]:
+    return {e["gate_run"]["proposal_id"]: GateRun(**e["gate_run"]) for e in entries if e["kind"] == "gate_run"}
+
+
+def _reviewed(entries: list[dict[str, Any]]) -> dict[str, Proposal]:
+    drafts = _drafts(entries)
+    return {
+        proposal_id: _proposal(drafts[proposal_id], review["review"], review["verdict"])
+        for proposal_id, review in _reviews(entries).items()
+    }
+
+
 def _now_ms() -> int:
     return time.time_ns() // 1_000_000
 
@@ -136,19 +148,34 @@ def record_review(run: Path, proposal_id: str, review: Review, verdict: Verdict 
     _append(run, entries, head, {"kind": "review", "proposal_id": proposal_id, "review": review, "verdict": verdict})
 
 
-def _load(run: Path) -> tuple[tuple[Proposal, ...], str]:
+def record_gate_run(run: Path, gate_run: GateRun) -> None:
+    entries, head = _chain(run)
+    recorded = _gate_runs(entries)
+    if gate_run.proposal_id in recorded:
+        raise ValueError(f"{gate_run.proposal_id} already has a gate run")
+    check_gate_run(_reviewed(entries).get(gate_run.proposal_id), gate_run)
+    check_same_gates((*recorded.values(), gate_run))
+    _append(run, entries, head, {"kind": "gate_run", "gate_run": asdict(gate_run)})
+
+
+def _load(run: Path) -> tuple[tuple[Proposal, ...], tuple[GateRun, ...], str]:
     entries, head = _chain(run)
     drafted: set[str] = set()
+    reviewed: set[str] = set()
     for entry in entries:
         if entry["kind"] == "draft":
             drafted.add(entry["draft"]["proposal_id"])
-        elif entry["kind"] != "review":
+        elif entry["kind"] == "review":
+            if entry["proposal_id"] not in drafted:
+                raise ValueError(f"the review of {entry['proposal_id']!r} has no earlier draft")
+            reviewed.add(entry["proposal_id"])
+        elif entry["kind"] != "gate_run":
             raise ValueError(f"trial ledger entry {entry['seq']} has unknown kind {entry['kind']!r}")
-        elif entry["proposal_id"] not in drafted:
-            raise ValueError(f"the review of {entry['proposal_id']!r} has no earlier draft")
-    drafts, reviews = _drafts(entries), _reviews(entries)
-    if len(drafts) + len(reviews) != len(entries):
-        raise ValueError("the trial ledger repeats a draft or review")
+        elif entry["gate_run"]["proposal_id"] not in reviewed:
+            raise ValueError(f"the gate run of {entry['gate_run']['proposal_id']!r} has no earlier review")
+    drafts, reviews, gate_runs = _drafts(entries), _reviews(entries), _gate_runs(entries)
+    if len(drafts) + len(reviews) + len(gate_runs) != len(entries):
+        raise ValueError("the trial ledger repeats a draft, review or gate run")
     report = run / "report.json"
     if report.exists() and json.loads(report.read_text())["ledger_head_sha256"] != head:
         raise ValueError("the trial ledger no longer matches its published report")
@@ -159,24 +186,19 @@ def _load(run: Path) -> tuple[tuple[Proposal, ...], str]:
         _proposal(draft, reviews[proposal_id]["review"], reviews[proposal_id]["verdict"])
         for proposal_id, draft in drafts.items()
     )
-    return proposals, head
+    return proposals, tuple(gate_runs.values()), head
 
 
 def load_proposals(run: Path) -> tuple[Proposal, ...]:
     return _load(run)[0]
 
 
-def evaluate_proposer_ledger(run: Path, gate_runs: tuple[GateRun, ...]) -> ProposerStudyReport:
-    proposals, head = _load(run)
-    check_gate_parity(proposals, gate_runs)
-    report = evaluate_proposer_study(_declaration(run), proposals)
-    publish(
-        run / "report.json",
-        {
-            "schema": SCHEMA,
-            "ledger_head_sha256": head,
-            "gate_runs": [asdict(r) for r in gate_runs],
-            **asdict(report),
-        },
-    )
+def load_gate_runs(run: Path) -> tuple[GateRun, ...]:
+    return _load(run)[1]
+
+
+def evaluate_proposer_ledger(run: Path) -> ProposerStudyReport:
+    proposals, gate_runs, head = _load(run)
+    report = evaluate_proposer_study(_declaration(run), proposals, gate_runs)
+    publish(run / "report.json", {"schema": SCHEMA, "ledger_head_sha256": head, **asdict(report)})
     return report

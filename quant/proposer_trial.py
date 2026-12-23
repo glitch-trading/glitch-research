@@ -10,6 +10,8 @@ from typing import Literal, get_args
 
 from scipy.stats import fisher_exact  # type: ignore[import-untyped]
 
+from quant.proposer_gates import GateRun, check_gate_parity
+
 Arm = Literal["model", "human", "random"]
 Review = Literal["accepted", "rejected"]
 Verdict = Literal["passed", "failed", "contaminated", "blocked"]
@@ -92,6 +94,7 @@ class ProposerStudyReport:
     arms: tuple[ArmResult, ...]
     comparisons: tuple[ControlComparison, ...]
     decision: Decision
+    gate_runs: tuple[GateRun, ...]
 
 
 def check_prompt(prompt: str, withheld: tuple[str, ...]) -> str:
@@ -191,9 +194,10 @@ def compare(arms: tuple[ArmResult, ...]) -> tuple[ControlComparison, ...]:
 
 
 def evaluate_proposer_study(
-    declaration: ProposerStudyDeclaration, proposals: tuple[Proposal, ...]
+    declaration: ProposerStudyDeclaration, proposals: tuple[Proposal, ...], gate_runs: tuple[GateRun, ...]
 ) -> ProposerStudyReport:
     _check(declaration, proposals)
+    check_gate_parity(proposals, gate_runs)
     arms = tuple(_arm(arm, proposals) for arm in ARMS)
     comparisons = compare(arms)
-    return ProposerStudyReport(declaration.sha256, arms, comparisons, decide(declaration, comparisons))
+    return ProposerStudyReport(declaration.sha256, arms, comparisons, decide(declaration, comparisons), gate_runs)
