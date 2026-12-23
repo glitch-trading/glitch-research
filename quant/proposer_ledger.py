@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from quant._json import publish
+from quant.proposer_gates import GateRun, check_gate_parity
 from quant.proposer_trial import (
     Arm,
     Proposal,
@@ -165,8 +166,17 @@ def load_proposals(run: Path) -> tuple[Proposal, ...]:
     return _load(run)[0]
 
 
-def evaluate_proposer_ledger(run: Path) -> ProposerStudyReport:
+def evaluate_proposer_ledger(run: Path, gate_runs: tuple[GateRun, ...]) -> ProposerStudyReport:
     proposals, head = _load(run)
+    check_gate_parity(proposals, gate_runs)
     report = evaluate_proposer_study(_declaration(run), proposals)
-    publish(run / "report.json", {"schema": SCHEMA, "ledger_head_sha256": head, **asdict(report)})
+    publish(
+        run / "report.json",
+        {
+            "schema": SCHEMA,
+            "ledger_head_sha256": head,
+            "gate_runs": [asdict(r) for r in gate_runs],
+            **asdict(report),
+        },
+    )
     return report
