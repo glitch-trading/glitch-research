@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from decimal import Decimal
+
 from quant.proposer_trial import (
     ARMS,
     CONTROLS,
@@ -44,6 +46,18 @@ def render_proposer_report(declaration: ProposerStudyDeclaration, report: Propos
             a.arm, a.trials, a.accepted, a.validated, a.tokens, a.cost_usd
         ):
             raise ValueError(f"the {a.arm} arm's derived fields do not follow from its counts")
+        if not 0 <= a.validated <= a.accepted <= a.trials:
+            raise ValueError(
+                f"the {a.arm} arm records accepted={a.accepted}, validated={a.validated} of {a.trials} trials; "
+                "expected 0 <= validated <= accepted <= trials"
+            )
+        if a.cost_usd < 0:
+            raise ValueError(f"the {a.arm} arm records cost {_usd(a.cost_usd)}; expected a nonnegative cost")
+        if a.arm in CONTROLS and (a.tokens or a.cost_usd):
+            raise ValueError(f"the {a.arm} arm is a control but records model usage")
+    spend = sum((a.cost_usd for a in report.arms), Decimal(0))
+    if spend > declaration.cost_budget_usd:
+        raise ValueError(f"spend {_usd(spend)} exceeds the declared budget {_usd(declaration.cost_budget_usd)}")
     if report.comparisons != compare(report.arms):
         raise ValueError("the recorded comparisons do not follow from the arm results")
     if report.decision != decide(declaration, report.comparisons):
