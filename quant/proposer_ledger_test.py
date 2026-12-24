@@ -234,16 +234,47 @@ def test_deleted_entries_break_the_chain(run: Path) -> None:
         record_draft(run, _draft("model", 0))
 
 
-def test_report_pins_the_ledger_head(run: Path) -> None:
+def test_scored_entry_pins_the_report(run: Path) -> None:
     _fill(run, {"model": 0, "human": 0, "random": 0})
     _score(run)
-    last = sorted((run / "trials").iterdir())[-1]
+    *_, last, scored = sorted((run / "trials").iterdir())
+    entry = json.loads(scored.read_text())
     published = json.loads((run / "report.json").read_text())
-    assert published["ledger_head_sha256"] == sha256(last.read_bytes()).hexdigest()
 
+    assert entry["kind"] == "scored"
+    assert entry["prev"] == published["ledger_head_sha256"] == sha256(last.read_bytes()).hexdigest()
+    assert entry["report_sha256"] == sha256((run / "report.json").read_bytes()).hexdigest()
+
+
+def test_edited_gate_run_after_scoring_breaks_the_chain(run: Path) -> None:
+    _fill(run, {"model": 0, "human": 0, "random": 0})
+    _score(run)
+    *_, last, _ = sorted((run / "trials").iterdir())
     raw = json.loads(last.read_text())
     last.write_text(json.dumps({**raw, "gate_run": {**raw["gate_run"], "verdict": "passed"}}))
-    with pytest.raises(ValueError, match="no longer matches its published report"):
+
+    with pytest.raises(ValueError, match="chain breaks at entry 90"):
+        load_proposals(run)
+
+
+def test_edited_report_is_rejected(run: Path) -> None:
+    _fill(run, {"model": 0, "human": 0, "random": 0})
+    _score(run)
+    report = run / "report.json"
+    report.write_text(json.dumps({**json.loads(report.read_text()), "decision": "model_better"}))
+
+    with pytest.raises(ValueError, match="published report does not match the scored ledger entry"):
+        load_proposals(run)
+
+
+def test_edited_gate_runs_in_the_report_are_rejected(run: Path) -> None:
+    _fill(run, {"model": 0, "human": 0, "random": 0})
+    _score(run)
+    report = run / "report.json"
+    raw = json.loads(report.read_text())
+    report.write_text(json.dumps({**raw, "gate_runs": raw["gate_runs"][1:]}))
+
+    with pytest.raises(ValueError, match="published report does not match the scored ledger entry"):
         load_proposals(run)
 
 
@@ -254,7 +285,41 @@ def test_ledger_is_closed_once_scored(run: Path) -> None:
 
     with pytest.raises(ValueError, match="already scored"):
         record_draft(run, _draft("human", 99))
+    with pytest.raises(ValueError, match="already scored"):
+        _score(run)
     assert sorted((run / "trials").iterdir()) == entries
+
+
+def test_deleting_the_report_does_not_reopen_the_ledger(run: Path) -> None:
+    _fill(run, {"model": 0, "human": 0, "random": 0})
+    _score(run)
+    (run / "report.json").unlink()
+    entries = sorted((run / "trials").iterdir())
+
+    with pytest.raises(ValueError, match="already scored"):
+        record_draft(run, _draft("human", 99))
+    with pytest.raises(ValueError, match="does not match the scored ledger entry"):
+        load_proposals(run)
+    assert sorted((run / "trials").iterdir()) == entries
+
+
+def test_entry_after_scored_is_rejected(run: Path) -> None:
+    _fill(run, {"model": 0, "human": 0, "random": 0})
+    _score(run)
+    _forge(run, {"kind": "draft", "draft": asdict(_draft("human", 99))})
+
+    with pytest.raises(ValueError, match="entry 91 follows the scored entry"):
+        load_proposals(run)
+    with pytest.raises(ValueError, match="entry 91 follows the scored entry"):
+        record_review(run, "human-99", "rejected", None)
+
+
+def test_report_outside_the_ledger_is_rejected(run: Path) -> None:
+    _fill(run, {"model": 0, "human": 0, "random": 0})
+    publish(run / "report.json", {"schema": "proposer-study-v1"})
+
+    with pytest.raises(ValueError, match="no scored entry"):
+        _score(run)
 
 
 def test_crash_before_link_does_not_wedge_the_path(tmp_path: Path) -> None:
@@ -289,9 +354,11 @@ def test_publish_syncs_the_file_and_its_directory(tmp_path: Path, monkeypatch: p
 def test_report_is_published_once(run: Path) -> None:
     _fill(run, {"model": 0, "human": 0, "random": 0})
     _score(run)
+    published = (run / "report.json").read_bytes()
 
-    with pytest.raises(FileExistsError):
+    with pytest.raises(ValueError, match="already scored"):
         _score(run)
+    assert (run / "report.json").read_bytes() == published
 
 
 def test_study_cannot_be_declared_twice(run: Path) -> None:
@@ -372,7 +439,7 @@ def test_review_without_a_draft_is_rejected(run: Path) -> None:
 
 def test_review_before_its_draft_is_rejected(run: Path) -> None:
     _forge(run, _review("human-0"))
-    record_draft(run, _draft("human", 0))
+    _forge(run, {"kind": "draft", "draft": asdict(_draft("human", 0))})
 
     with pytest.raises(ValueError, match="'human-0' has no earlier draft"):
         load_proposals(run)
@@ -398,7 +465,7 @@ def test_duplicate_review_is_rejected(run: Path) -> None:
 def test_gate_run_before_its_review_is_rejected(run: Path) -> None:
     record_draft(run, _draft("human", 0))
     _forge(run, {"kind": "gate_run", "gate_run": asdict(_gate_run("human", 0, "failed"))})
-    record_review(run, "human-0", "accepted", "failed")
+    _forge(run, _review("human-0"))
 
     with pytest.raises(ValueError, match="gate run of 'human-0' has no earlier review"):
         load_proposals(run)
@@ -475,3 +542,18 @@ def test_a_gate_run_is_not_appended_to_a_ledger_that_fails_to_load(run: Path) ->
     with pytest.raises(ValueError, match="'human-99' has no earlier draft"):
         record_gate_run(run, _gate_run("human", 0, "failed"))
     assert sorted((run / "trials").iterdir()) == entries
+
+
+def test_append_walks_the_whole_ledger(run: Path) -> None:
+    _forge(run, _review("human-0"))
+
+    with pytest.raises(ValueError, match="'human-0' has no earlier draft"):
+        record_draft(run, _draft("human", 0))
+    assert len(list((run / "trials").iterdir())) == 1
+
+
+def test_entry_without_kind_is_rejected(run: Path) -> None:
+    _forge(run, {"proposal_id": "human-0"})
+
+    with pytest.raises(ValueError, match="entry 0 has unknown kind None"):
+        load_proposals(run)
