@@ -12,6 +12,7 @@ from pathlib import Path
 
 import pytest
 
+from quant import proposer_ledger
 from quant._json import publish
 from quant.proposer_ledger import (
     Draft,
@@ -419,3 +420,58 @@ def test_unknown_entry_kind_is_rejected(run: Path) -> None:
 
     with pytest.raises(ValueError, match="entry 1 has unknown kind 'note'"):
         load_proposals(run)
+
+
+def test_an_old_format_ledger_fails_with_a_schema_error(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    run = tmp_path / "study"
+    with monkeypatch.context() as old:
+        old.setattr(proposer_ledger, "SCHEMA", "proposer-study-v1")
+        declare_proposer_study(run, DECLARATION)
+        _fill(run, {"model": 0, "human": 0, "random": 0})
+        _score(run)
+
+    for read in (
+        load_gate_runs,
+        load_proposals,
+        lambda run: record_draft(run, _draft("human", 99)),
+        lambda run: record_review(run, "human-0", "accepted", "failed"),
+        lambda run: record_gate_run(run, _gate_run("human", 0, "failed")),
+    ):
+        with pytest.raises(
+            ValueError, match="uses schema 'proposer-study-v1', but this version reads 'proposer-study-v2'"
+        ):
+            read(run)
+
+
+@pytest.mark.parametrize(
+    "entry",
+    [
+        {"kind": "gate_run"},
+        {"kind": "gate_run", "gate_run": "human-0"},
+        {"kind": "gate_run", "gate_run": {**asdict(_gate_run("human", 0, "failed")), "note": "extra"}},
+        {
+            "kind": "gate_run",
+            "gate_run": {k: v for k, v in asdict(_gate_run("human", 0, "failed")).items() if k != "arm"},
+        },
+    ],
+)
+def test_a_malformed_gate_run_entry_is_rejected(run: Path, entry: dict[str, object]) -> None:
+    record_draft(run, _draft("human", 0))
+    record_review(run, "human-0", "accepted", "failed")
+    _forge(run, entry)
+
+    with pytest.raises(ValueError, match="entry 2 has a malformed gate run"):
+        load_gate_runs(run)
+
+
+def test_a_gate_run_is_not_appended_to_a_ledger_that_fails_to_load(run: Path) -> None:
+    record_draft(run, _draft("human", 0))
+    record_review(run, "human-0", "accepted", "failed")
+    _forge(run, _review("human-99"))
+    entries = sorted((run / "trials").iterdir())
+
+    with pytest.raises(ValueError, match="'human-99' has no earlier draft"):
+        load_gate_runs(run)
+    with pytest.raises(ValueError, match="'human-99' has no earlier draft"):
+        record_gate_run(run, _gate_run("human", 0, "failed"))
+    assert sorted((run / "trials").iterdir()) == entries

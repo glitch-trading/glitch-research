@@ -4,6 +4,7 @@ import json
 import re
 import time
 from dataclasses import asdict, dataclass
+from dataclasses import fields as dataclass_fields
 from decimal import Decimal
 from fractions import Fraction
 from hashlib import sha256
@@ -23,9 +24,10 @@ from quant.proposer_trial import (
     evaluate_proposer_study,
 )
 
-SCHEMA = "proposer-study-v1"
+SCHEMA = "proposer-study-v2"
 _ID = re.compile(r"[a-z0-9][a-z0-9_-]{0,63}")
 _SHA256 = re.compile(r"[0-9a-f]{64}")
+_GATE_RUN_FIELDS = {field.name for field in dataclass_fields(GateRun)}
 
 
 @dataclass(frozen=True)
@@ -50,8 +52,16 @@ def declare_proposer_study(run: Path, declaration: ProposerStudyDeclaration) -> 
     )
 
 
+def _read_declaration(run: Path) -> tuple[bytes, dict[str, Any]]:
+    data = (run / "declaration.json").read_bytes()
+    raw = json.loads(data)
+    if raw.get("schema") != SCHEMA:
+        raise ValueError(f"the study ledger uses schema {raw.get('schema')!r}, but this version reads {SCHEMA!r}")
+    return data, raw
+
+
 def _declaration(run: Path) -> ProposerStudyDeclaration:
-    raw = json.loads((run / "declaration.json").read_text())
+    raw = _read_declaration(run)[1]
     fields = raw["declaration"]
     declaration = ProposerStudyDeclaration(
         declared_at_ms=fields["declared_at_ms"],
@@ -62,7 +72,7 @@ def _declaration(run: Path) -> ProposerStudyDeclaration:
         alpha=Fraction(fields["alpha"]),
         minimum_lift=Fraction(fields["minimum_lift"]),
     )
-    if raw["schema"] != SCHEMA or raw["sha256"] != declaration.sha256:
+    if raw["sha256"] != declaration.sha256:
         raise ValueError("the frozen study declaration does not match its hash")
     return declaration
 
@@ -73,7 +83,7 @@ def _proposal(draft: Draft, review: Review, verdict: Verdict | None) -> Proposal
 
 
 def _chain(run: Path) -> tuple[list[dict[str, Any]], str]:
-    head = sha256((run / "declaration.json").read_bytes()).hexdigest()
+    head = sha256(_read_declaration(run)[0]).hexdigest()
     entries = []
     for seq, path in enumerate(sorted((run / "trials").glob("*.json"))):
         data = path.read_bytes()
@@ -97,8 +107,15 @@ def _reviews(entries: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
     return {e["proposal_id"]: e for e in entries if e["kind"] == "review"}
 
 
+def _gate_run(entry: dict[str, Any]) -> GateRun:
+    fields = entry.get("gate_run")
+    if not isinstance(fields, dict) or fields.keys() != _GATE_RUN_FIELDS:
+        raise ValueError(f"trial ledger entry {entry['seq']} has a malformed gate run")
+    return GateRun(**fields)
+
+
 def _gate_runs(entries: list[dict[str, Any]]) -> dict[str, GateRun]:
-    return {e["gate_run"]["proposal_id"]: GateRun(**e["gate_run"]) for e in entries if e["kind"] == "gate_run"}
+    return {run.proposal_id: run for run in (_gate_run(e) for e in entries if e["kind"] == "gate_run")}
 
 
 def _reviewed(entries: list[dict[str, Any]]) -> dict[str, Proposal]:
@@ -149,7 +166,7 @@ def record_review(run: Path, proposal_id: str, review: Review, verdict: Verdict 
 
 
 def record_gate_run(run: Path, gate_run: GateRun) -> None:
-    entries, head = _chain(run)
+    entries, head = _ledger(run)
     recorded = _gate_runs(entries)
     if gate_run.proposal_id in recorded:
         raise ValueError(f"{gate_run.proposal_id} already has a gate run")
@@ -158,7 +175,7 @@ def record_gate_run(run: Path, gate_run: GateRun) -> None:
     _append(run, entries, head, {"kind": "gate_run", "gate_run": asdict(gate_run)})
 
 
-def _load(run: Path) -> tuple[tuple[Proposal, ...], tuple[GateRun, ...], str]:
+def _ledger(run: Path) -> tuple[list[dict[str, Any]], str]:
     entries, head = _chain(run)
     drafted: set[str] = set()
     reviewed: set[str] = set()
@@ -171,11 +188,16 @@ def _load(run: Path) -> tuple[tuple[Proposal, ...], tuple[GateRun, ...], str]:
             reviewed.add(entry["proposal_id"])
         elif entry["kind"] != "gate_run":
             raise ValueError(f"trial ledger entry {entry['seq']} has unknown kind {entry['kind']!r}")
-        elif entry["gate_run"]["proposal_id"] not in reviewed:
+        elif _gate_run(entry).proposal_id not in reviewed:
             raise ValueError(f"the gate run of {entry['gate_run']['proposal_id']!r} has no earlier review")
-    drafts, reviews, gate_runs = _drafts(entries), _reviews(entries), _gate_runs(entries)
-    if len(drafts) + len(reviews) + len(gate_runs) != len(entries):
+    if len(_drafts(entries)) + len(_reviews(entries)) + len(_gate_runs(entries)) != len(entries):
         raise ValueError("the trial ledger repeats a draft, review or gate run")
+    return entries, head
+
+
+def _load(run: Path) -> tuple[tuple[Proposal, ...], tuple[GateRun, ...], str]:
+    entries, head = _ledger(run)
+    drafts, reviews, gate_runs = _drafts(entries), _reviews(entries), _gate_runs(entries)
     report = run / "report.json"
     if report.exists() and json.loads(report.read_text())["ledger_head_sha256"] != head:
         raise ValueError("the trial ledger no longer matches its published report")
