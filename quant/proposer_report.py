@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from decimal import Decimal
 
+from quant.proposer_gates import check_gate_fields, check_same_gates
 from quant.proposer_trial import (
     ARMS,
     CONTROLS,
@@ -36,6 +37,32 @@ def _usd(value: object) -> str:
     return "n/a" if value is None else f"${value}"
 
 
+def _check_gate_runs(report: ProposerStudyReport) -> None:
+    runs = report.gate_runs
+    if len({r.proposal_id for r in runs}) != len(runs):
+        raise ValueError("expected at most one gate run per proposal")
+    for r in runs:
+        check_gate_fields(r)
+    check_same_gates(runs)
+    for a in report.arms:
+        arm_runs = [r for r in runs if r.arm == a.arm]
+        passed = sum(r.verdict == "passed" for r in arm_runs)
+        if (len(arm_runs), passed) != (a.accepted, a.validated):
+            raise ValueError(
+                f"the {a.arm} arm records accepted={a.accepted}, validated={a.validated} "
+                f"but has {len(arm_runs)} gate run(s) with {passed} passed"
+            )
+    if len(runs) != sum(a.accepted for a in report.arms):
+        raise ValueError("a gate run names an arm outside the study")
+
+
+def _gates(report: ProposerStudyReport) -> list[str]:
+    if not report.gate_runs:
+        return ["- no proposal was accepted, so none entered the gates"]
+    r = report.gate_runs[0]
+    return [f"- gates sha256: `{r.gates_sha256}`", f"- window (ms): {r.window_start_ms} to {r.window_end_ms}"]
+
+
 def render_proposer_report(declaration: ProposerStudyDeclaration, report: ProposerStudyReport) -> str:
     if report.declaration_sha256 != declaration.sha256:
         raise ValueError("the report was scored under a different study declaration")
@@ -51,6 +78,8 @@ def render_proposer_report(declaration: ProposerStudyDeclaration, report: Propos
                 f"the {a.arm} arm records accepted={a.accepted}, validated={a.validated} of {a.trials} trials; "
                 "expected 0 <= validated <= accepted <= trials"
             )
+        if type(a.tokens) is not int or a.tokens < 0:
+            raise ValueError(f"the {a.arm} arm records {a.tokens} tokens; expected a nonnegative integer")
         if a.cost_usd < 0:
             raise ValueError(f"the {a.arm} arm records cost {_usd(a.cost_usd)}; expected a nonnegative cost")
         if a.arm in CONTROLS and (a.tokens or a.cost_usd):
@@ -62,6 +91,7 @@ def render_proposer_report(declaration: ProposerStudyDeclaration, report: Propos
         raise ValueError("the recorded comparisons do not follow from the arm results")
     if report.decision != decide(declaration, report.comparisons):
         raise ValueError("the recorded decision does not follow from the comparisons")
+    _check_gate_runs(report)
     lines = [
         "# Proposer study: decision record",
         "",
@@ -76,6 +106,10 @@ def render_proposer_report(declaration: ProposerStudyDeclaration, report: Propos
         f"- cost budget: {_usd(declaration.cost_budget_usd)}",
         f"- random seed: {declaration.random_seed}",
         f"- alpha: {declaration.alpha}; minimum lift: {declaration.minimum_lift}",
+        "",
+        "## Gates every arm ran through",
+        "",
+        *_gates(report),
         "",
         "## Gate outcomes per counted trial",
         "",

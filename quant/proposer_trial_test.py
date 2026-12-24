@@ -6,10 +6,12 @@ from fractions import Fraction
 
 import pytest
 
+from quant.proposer_gates import GateRun
 from quant.proposer_trial import (
     Arm,
     Proposal,
     ProposerStudyDeclaration,
+    ProposerStudyReport,
     Review,
     Verdict,
     check_prompt,
@@ -56,8 +58,25 @@ def _study(model: int, human: int, rand: int, model_rejected: int = 0) -> tuple[
     return (*_arm("model", model, model_rejected), *_arm("human", human), *_arm("random", rand))
 
 
+GATES = "ab" * 32
+
+
+def _gate_runs(proposals: tuple[Proposal, ...]) -> tuple[GateRun, ...]:
+    return tuple(
+        GateRun(p.proposal_id, p.arm, GATES, 10_000, 20_000, p.verdict)
+        for p in proposals
+        if p.review == "accepted" and p.verdict is not None
+    )
+
+
+def _evaluate(
+    proposals: tuple[Proposal, ...], declaration: ProposerStudyDeclaration = DECLARATION
+) -> ProposerStudyReport:
+    return evaluate_proposer_study(declaration, proposals, _gate_runs(proposals))
+
+
 def test_rejected_proposals_count_as_trials_and_cost() -> None:
-    report = evaluate_proposer_study(DECLARATION, _study(2, 1, 0, model_rejected=4))
+    report = _evaluate(_study(2, 1, 0, model_rejected=4))
     model = report.arms[0]
     assert (model.trials, model.accepted, model.validated) == (10, 6, 2)
     assert model.validated_per_trial == Fraction(1, 5)
@@ -66,27 +85,27 @@ def test_rejected_proposals_count_as_trials_and_cost() -> None:
 
 
 def test_no_benefit_is_recorded_as_do_not_build() -> None:
-    report = evaluate_proposer_study(DECLARATION, _study(0, 1, 0))
+    report = _evaluate(_study(0, 1, 0))
     assert report.decision == "do_not_build"
     assert report.arms[0].cost_per_validated_usd is None
     assert [c.p_value for c in report.comparisons] == [1.0, 1.0]
 
 
 def test_point_lift_without_significance_is_ideation_only() -> None:
-    report = evaluate_proposer_study(DECLARATION, _study(2, 1, 1))
+    report = _evaluate(_study(2, 1, 1))
     assert [c.lift for c in report.comparisons] == [Fraction(1, 10)] * 2
     assert all(c.p_value > DECLARATION.alpha for c in report.comparisons)
     assert report.decision == "adopt_for_ideation_only"
 
 
 def test_significant_lift_over_both_controls_adopts() -> None:
-    report = evaluate_proposer_study(DECLARATION, _study(8, 1, 0))
+    report = _evaluate(_study(8, 1, 0))
     assert all(c.p_value <= DECLARATION.alpha for c in report.comparisons)
     assert report.decision == "adopt"
 
 
 def test_a_tie_with_the_controls_is_no_benefit() -> None:
-    report = evaluate_proposer_study(DECLARATION, _study(1, 1, 1))
+    report = _evaluate(_study(1, 1, 1))
     assert [c.lift for c in report.comparisons] == [0, 0]
     assert report.decision == "do_not_build"
 
@@ -95,7 +114,7 @@ def test_contaminated_and_blocked_verdicts_are_not_validated() -> None:
     rows = list(_study(0, 0, 0))
     rows[0] = replace(rows[0], verdict="contaminated")
     rows[1] = replace(rows[1], verdict="blocked")
-    assert evaluate_proposer_study(DECLARATION, tuple(rows)).arms[0].validated == 0
+    assert _evaluate(tuple(rows)).arms[0].validated == 0
 
 
 @pytest.mark.parametrize(
@@ -122,12 +141,18 @@ def test_invalid_ledgers_are_rejected(index: int, change: dict[str, object], mes
     rows = list(_study(1, 1, 1))
     rows[index] = replace(rows[index], **change)  # type: ignore[arg-type]
     with pytest.raises(ValueError, match=message):
-        evaluate_proposer_study(DECLARATION, tuple(rows))
+        _evaluate(tuple(rows))
+
+
+def test_scoring_requires_a_gate_run_for_every_accepted_proposal() -> None:
+    study = _study(8, 1, 0)
+    with pytest.raises(ValueError, match="10 accepted proposal.*no gate run: model-0"):
+        evaluate_proposer_study(DECLARATION, study, _gate_runs(study)[10:])
 
 
 def test_missing_trial_is_rejected() -> None:
     with pytest.raises(ValueError, match="exactly 10 trials"):
-        evaluate_proposer_study(DECLARATION, _study(1, 1, 1)[1:])
+        _evaluate(_study(1, 1, 1)[1:])
 
 
 @pytest.mark.parametrize(
