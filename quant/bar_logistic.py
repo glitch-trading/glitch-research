@@ -9,6 +9,7 @@ from typing import ClassVar, Literal
 from scipy.optimize import brentq  # type: ignore[import-untyped]
 from scipy.special import expit  # type: ignore[import-untyped]
 
+from quant._json import exact_decimal
 from quant.bar_drift import BAR_DRIFT_TRIALS, BarTrial, VolumeBar, bar_drift
 from quant.momentum_drift import MomentumConfig
 
@@ -86,13 +87,6 @@ def _float_feature(value: Fraction) -> float:
     return encoded
 
 
-def _decimal(value: float) -> Decimal:
-    encoded = Decimal.from_float(value)
-    if not encoded.is_finite() or float(encoded) != value:
-        raise ArithmeticError("expected a finite exact binary64 round trip")
-    return encoded
-
-
 def _score_trial(
     trial: BarTrial,
     ridge: float,
@@ -127,8 +121,8 @@ def _score_trial(
             adjusted = float(expit(target.baseline_logit() + offset))
             if not 0 < adjusted < 1:
                 raise ArithmeticError("adjusted probability saturated in binary64")
-            probability = _decimal(adjusted)
-        return TrialScore(trial, None, _decimal(coefficient), probability)
+            probability = exact_decimal(adjusted)
+        return TrialScore(trial, None, exact_decimal(coefficient), probability)
     except (ArithmeticError, RuntimeError):
         return TrialScore(trial, "numeric_failure")
 

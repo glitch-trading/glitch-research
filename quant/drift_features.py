@@ -4,8 +4,10 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field
 from decimal import Decimal
 from fractions import Fraction
-from math import fsum, isfinite
+from math import fsum
 from typing import Literal
+
+from quant._json import exact_decimal
 
 _HOUR_MS = 3_600_000
 
@@ -76,15 +78,6 @@ class HourDriftFit:
     )
 
 
-def _decimal(value: float) -> Decimal:
-    if not isfinite(value):
-        raise ArithmeticError("expected finite hour drift statistics")
-    encoded = Decimal.from_float(value)
-    if float(encoded) != value:
-        raise ArithmeticError("expected an exact binary64 round trip")
-    return encoded
-
-
 def fit_hour_drift(config: HourDriftConfig, bars: Sequence[HourBar]) -> HourDriftFit:
     returns: list[list[float]] = [[] for _ in range(24)]
     seen: set[int] = set()
@@ -123,10 +116,10 @@ def fit_hour_drift(config: HourDriftConfig, bars: Sequence[HourBar]) -> HourDrif
             HourEstimate(
                 hour,
                 count,
-                _decimal(mean) if mean is not None else None,
-                _decimal(weight),
-                _decimal(estimate),
-                (_decimal(positive.sign * estimate), _decimal(negative.sign * estimate)),
+                exact_decimal(mean) if mean is not None else None,
+                exact_decimal(weight),
+                exact_decimal(estimate),
+                (exact_decimal(positive.sign * estimate), exact_decimal(negative.sign * estimate)),
             )
         )
-    return HourDriftFit(config, _decimal(prior_variance), _decimal(pooled_variance), tuple(hours))
+    return HourDriftFit(config, exact_decimal(prior_variance), exact_decimal(pooled_variance), tuple(hours))

@@ -5,6 +5,7 @@ import os
 import tempfile
 from decimal import Decimal
 from fractions import Fraction
+from math import isfinite
 from pathlib import Path
 
 
@@ -12,6 +13,15 @@ def milliseconds(value: object) -> int:
     if type(value) is not int or value < 0:
         raise ValueError("expected nonnegative integer milliseconds")
     return value
+
+
+def exact_decimal(value: float) -> Decimal:
+    if not isfinite(value):
+        raise ArithmeticError("expected a finite binary64 value")
+    encoded = Decimal.from_float(value)
+    if float(encoded) != value:
+        raise ArithmeticError("expected an exact binary64 round trip")
+    return encoded
 
 
 def fields(value: object, *names: str) -> tuple[object, ...]:
