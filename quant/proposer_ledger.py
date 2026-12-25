@@ -5,11 +5,11 @@ import re
 import time
 from dataclasses import asdict, dataclass
 from dataclasses import fields as dataclass_fields
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from fractions import Fraction
 from hashlib import sha256
 from pathlib import Path
-from typing import Any
+from typing import Any, get_args
 
 from quant._json import fields, json_line, publish
 from quant.proposer_gates import GateRun, check_gate_run, check_same_gates
@@ -95,21 +95,45 @@ def _chain(run: Path) -> tuple[list[dict[str, Any]], str]:
     return entries, head
 
 
+def _draft(entry: dict[str, Any]) -> Draft:
+    raw: Any = entry.get("draft")
+    try:
+        fields(raw, *(field.name for field in dataclass_fields(Draft)))
+        if not isinstance(raw["proposal_id"], str) or not isinstance(raw["cost_usd"], str):
+            raise ValueError("expected a string proposal identifier and Decimal cost")
+        return Draft(**{**raw, "cost_usd": Decimal(raw["cost_usd"])})
+    except (ValueError, InvalidOperation) as error:
+        raise ValueError(f"trial ledger entry {entry['seq']} has a malformed draft: {error}") from None
+
+
 def _drafts(entries: list[dict[str, Any]]) -> dict[str, Draft]:
+    return {draft.proposal_id: draft for draft in (_draft(e) for e in entries if e["kind"] == "draft")}
+
+
+def _review(entry: dict[str, Any]) -> tuple[str, Review, Verdict | None]:
+    proposal_id: Any = entry.get("proposal_id")
+    review: Any = entry.get("review")
+    verdict: Any = entry.get("verdict")
+    if (
+        not isinstance(proposal_id, str)
+        or review not in get_args(Review)
+        or verdict not in (None, *get_args(Verdict))
+        or "verdict" not in entry
+    ):
+        raise ValueError(f"trial ledger entry {entry['seq']} has a malformed review")
+    return proposal_id, review, verdict
+
+
+def _reviews(entries: list[dict[str, Any]]) -> dict[str, tuple[Review, Verdict | None]]:
     return {
-        e["draft"]["proposal_id"]: Draft(**{**e["draft"], "cost_usd": Decimal(e["draft"]["cost_usd"])})
-        for e in entries
-        if e["kind"] == "draft"
+        proposal_id: (review, verdict)
+        for proposal_id, review, verdict in (_review(e) for e in entries if e["kind"] == "review")
     }
-
-
-def _reviews(entries: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
-    return {e["proposal_id"]: e for e in entries if e["kind"] == "review"}
 
 
 def _gate_run(entry: dict[str, Any]) -> GateRun:
     fields = entry.get("gate_run")
-    if not isinstance(fields, dict) or fields.keys() != _GATE_RUN_FIELDS:
+    if not isinstance(fields, dict) or fields.keys() != _GATE_RUN_FIELDS or not isinstance(fields["proposal_id"], str):
         raise ValueError(f"trial ledger entry {entry['seq']} has a malformed gate run")
     return GateRun(**fields)
 
@@ -120,10 +144,7 @@ def _gate_runs(entries: list[dict[str, Any]]) -> dict[str, GateRun]:
 
 def _reviewed(entries: list[dict[str, Any]]) -> dict[str, Proposal]:
     drafts = _drafts(entries)
-    return {
-        proposal_id: _proposal(drafts[proposal_id], review["review"], review["verdict"])
-        for proposal_id, review in _reviews(entries).items()
-    }
+    return {proposal_id: _proposal(drafts[proposal_id], *review) for proposal_id, review in _reviews(entries).items()}
 
 
 def _now_ms() -> int:
@@ -131,14 +152,6 @@ def _now_ms() -> int:
 
 
 Ledger = tuple[list[dict[str, Any]], str, str | None]
-
-
-def _draft_id(entry: dict[str, Any]) -> str:
-    try:
-        fields(entry.get("draft"), *(field.name for field in dataclass_fields(Draft)))
-    except ValueError as error:
-        raise ValueError(f"trial ledger entry {entry['seq']} has a malformed draft: {error}") from None
-    return str(entry["draft"]["proposal_id"])
 
 
 def _ledger(run: Path) -> Ledger:
@@ -150,9 +163,9 @@ def _ledger(run: Path) -> Ledger:
         if report_sha256 is not None:
             raise ValueError(f"trial ledger entry {entry['seq']} follows the scored entry")
         if kind == "draft":
-            proposal_id = _draft_id(entry)
+            proposal_id = _draft(entry).proposal_id
         elif kind == "review":
-            proposal_id = entry["proposal_id"]
+            proposal_id = _review(entry)[0]
             if ("draft", proposal_id) not in seen:
                 raise ValueError(f"the review of {proposal_id!r} has no earlier draft")
         elif kind == "gate_run":
@@ -235,10 +248,7 @@ def _load(run: Path) -> tuple[tuple[Proposal, ...], tuple[GateRun, ...], Ledger]
     unreviewed = [proposal_id for proposal_id in drafts if proposal_id not in reviews]
     if unreviewed:
         raise ValueError(f"{len(unreviewed)} drafted trial(s) await review: {', '.join(unreviewed)}")
-    proposals = tuple(
-        _proposal(draft, reviews[proposal_id]["review"], reviews[proposal_id]["verdict"])
-        for proposal_id, draft in drafts.items()
-    )
+    proposals = tuple(_proposal(draft, *reviews[proposal_id]) for proposal_id, draft in drafts.items())
     if report_sha256 is not None:
         # keep: rebuilding catches a report edited together with the hash in the unchained tail entry
         rebuilt = json_line(_report(run, proposals, tuple(gate_runs.values()), entries[-1]["prev"])[1])

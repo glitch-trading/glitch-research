@@ -581,6 +581,10 @@ def test_entry_without_kind_is_rejected(run: Path) -> None:
         ({"kind": "draft", "draft": {"proposal_id": "human-0"}}, "entry 0 has a malformed draft"),
         ({"kind": "gate_run"}, "entry 0 has a malformed gate run"),
         ({"kind": "gate_run", "gate_run": ["human-0"]}, "entry 0 has a malformed gate run"),
+        (
+            {"kind": "gate_run", "gate_run": {**asdict(_gate_run("human", 0, "failed")), "proposal_id": ["human-0"]}},
+            "entry 0 has a malformed gate run",
+        ),
     ],
 )
 def test_entry_with_missing_keys_is_rejected(run: Path, entry: dict[str, object], message: str) -> None:
@@ -589,5 +593,45 @@ def test_entry_with_missing_keys_is_rejected(run: Path, entry: dict[str, object]
     with pytest.raises(ValueError, match=message):
         load_proposals(run)
     with pytest.raises(ValueError, match=message):
+        record_draft(run, _draft("human", 1))
+    assert len(list((run / "trials").iterdir())) == 1
+
+
+def _draft_entry(**changes: object) -> dict[str, object]:
+    return {"kind": "draft", "draft": {**asdict(_draft("human", 0)), **changes}}
+
+
+@pytest.mark.parametrize(
+    ("entry", "message"),
+    [
+        ({"kind": "review", "review": "accepted", "verdict": "failed"}, "entry 1 has a malformed review"),
+        ({"kind": "review", "proposal_id": "human-0", "verdict": None}, "entry 1 has a malformed review"),
+        ({"kind": "review", "proposal_id": "human-0", "review": "rejected"}, "entry 1 has a malformed review"),
+        ({**_review("human-0"), "proposal_id": ["human-0"]}, "entry 1 has a malformed review"),
+        ({**_review("human-0"), "review": "maybe"}, "entry 1 has a malformed review"),
+        ({**_review("human-0"), "verdict": "won"}, "entry 1 has a malformed review"),
+    ],
+)
+def test_malformed_review_is_rejected(run: Path, entry: dict[str, object], message: str) -> None:
+    _forge(run, _draft_entry())
+    _forge(run, entry)
+
+    with pytest.raises(ValueError, match=message):
+        load_proposals(run)
+    with pytest.raises(ValueError, match=message):
+        record_draft(run, _draft("human", 1))
+    assert len(list((run / "trials").iterdir())) == 2
+
+
+@pytest.mark.parametrize(
+    "entry",
+    [_draft_entry(cost_usd="abc"), _draft_entry(cost_usd=None), _draft_entry(cost_usd=0), _draft_entry(proposal_id=7)],
+)
+def test_malformed_draft_fields_are_rejected(run: Path, entry: dict[str, object]) -> None:
+    _forge(run, entry)
+
+    with pytest.raises(ValueError, match="entry 0 has a malformed draft"):
+        load_proposals(run)
+    with pytest.raises(ValueError, match="entry 0 has a malformed draft"):
         record_draft(run, _draft("human", 1))
     assert len(list((run / "trials").iterdir())) == 1
