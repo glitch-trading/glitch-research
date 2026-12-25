@@ -11,7 +11,7 @@ from hashlib import sha256
 from pathlib import Path
 from typing import Any
 
-from quant._json import json_line, publish
+from quant._json import fields, json_line, publish
 from quant.proposer_gates import GateRun, check_gate_run, check_same_gates
 from quant.proposer_trial import (
     Arm,
@@ -133,6 +133,14 @@ def _now_ms() -> int:
 Ledger = tuple[list[dict[str, Any]], str, str | None]
 
 
+def _draft_id(entry: dict[str, Any]) -> str:
+    try:
+        fields(entry.get("draft"), *(field.name for field in dataclass_fields(Draft)))
+    except ValueError as error:
+        raise ValueError(f"trial ledger entry {entry['seq']} has a malformed draft: {error}") from None
+    return str(entry["draft"]["proposal_id"])
+
+
 def _ledger(run: Path) -> Ledger:
     entries, head = _chain(run)
     seen: set[tuple[str, str]] = set()
@@ -142,7 +150,7 @@ def _ledger(run: Path) -> Ledger:
         if report_sha256 is not None:
             raise ValueError(f"trial ledger entry {entry['seq']} follows the scored entry")
         if kind == "draft":
-            proposal_id = entry["draft"]["proposal_id"]
+            proposal_id = _draft_id(entry)
         elif kind == "review":
             proposal_id = entry["proposal_id"]
             if ("draft", proposal_id) not in seen:
@@ -152,7 +160,9 @@ def _ledger(run: Path) -> Ledger:
             if ("review", proposal_id) not in seen:
                 raise ValueError(f"the gate run of {proposal_id!r} has no earlier review")
         elif kind == "scored":
-            report_sha256 = entry["report_sha256"]
+            report_sha256 = entry.get("report_sha256")
+            if not isinstance(report_sha256, str) or not _SHA256.fullmatch(report_sha256):
+                raise ValueError(f"trial ledger entry {entry['seq']} has a malformed report hash")
             continue
         else:
             raise ValueError(f"trial ledger entry {entry['seq']} has unknown kind {kind!r}")
@@ -208,15 +218,19 @@ def record_gate_run(run: Path, gate_run: GateRun) -> None:
     _append(run, ledger, {"kind": "gate_run", "gate_run": asdict(gate_run)})
 
 
+def _report(
+    run: Path, proposals: tuple[Proposal, ...], gate_runs: tuple[GateRun, ...], head: str
+) -> tuple[ProposerStudyReport, dict[str, object]]:
+    report = evaluate_proposer_study(_declaration(run), proposals, gate_runs)
+    return report, {"schema": SCHEMA, "ledger_head_sha256": head, **asdict(report)}
+
+
 def _load(run: Path) -> tuple[tuple[Proposal, ...], tuple[GateRun, ...], Ledger]:
     ledger = _ledger(run)
     entries, _, report_sha256 = ledger
     report = run / "report.json"
-    if report_sha256 is None:
-        if report.exists():
-            raise ValueError("report.json exists but the trial ledger has no scored entry")
-    elif not report.exists() or sha256(report.read_bytes()).hexdigest() != report_sha256:
-        raise ValueError("the published report does not match the scored ledger entry")
+    if report_sha256 is None and report.exists():
+        raise ValueError("report.json exists but the trial ledger has no scored entry")
     drafts, reviews, gate_runs = _drafts(entries), _reviews(entries), _gate_runs(entries)
     unreviewed = [proposal_id for proposal_id in drafts if proposal_id not in reviews]
     if unreviewed:
@@ -225,6 +239,11 @@ def _load(run: Path) -> tuple[tuple[Proposal, ...], tuple[GateRun, ...], Ledger]
         _proposal(draft, reviews[proposal_id]["review"], reviews[proposal_id]["verdict"])
         for proposal_id, draft in drafts.items()
     )
+    if report_sha256 is not None:
+        # keep: rebuilding catches a report edited together with the hash in the unchained tail entry
+        rebuilt = json_line(_report(run, proposals, tuple(gate_runs.values()), entries[-1]["prev"])[1])
+        if not report.exists() or report.read_bytes() != rebuilt or sha256(rebuilt).hexdigest() != report_sha256:
+            raise ValueError("the published report does not match the scored ledger entry")
     return proposals, tuple(gate_runs.values()), ledger
 
 
@@ -238,8 +257,7 @@ def load_gate_runs(run: Path) -> tuple[GateRun, ...]:
 
 def evaluate_proposer_ledger(run: Path) -> ProposerStudyReport:
     proposals, gate_runs, ledger = _load(run)
-    report = evaluate_proposer_study(_declaration(run), proposals, gate_runs)
-    payload = {"schema": SCHEMA, "ledger_head_sha256": ledger[1], **asdict(report)}
+    report, payload = _report(run, proposals, gate_runs, ledger[1])
     _append(run, ledger, {"kind": "scored", "report_sha256": sha256(json_line(payload)).hexdigest()})
     publish(run / "report.json", payload)
     return report

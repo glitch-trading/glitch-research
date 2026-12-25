@@ -13,7 +13,7 @@ from pathlib import Path
 import pytest
 
 from quant import proposer_ledger
-from quant._json import publish
+from quant._json import json_line, publish
 from quant.proposer_ledger import (
     Draft,
     declare_proposer_study,
@@ -290,6 +290,19 @@ def test_ledger_is_closed_once_scored(run: Path) -> None:
     assert sorted((run / "trials").iterdir()) == entries
 
 
+def test_report_edited_with_its_scored_hash_is_rejected(run: Path) -> None:
+    _fill(run, {"model": 0, "human": 0, "random": 0})
+    _score(run)
+    report = run / "report.json"
+    edited = json_line({**json.loads(report.read_text()), "decision": "model_better"})
+    report.write_bytes(edited)
+    scored = sorted((run / "trials").iterdir())[-1]
+    scored.write_bytes(json_line({**json.loads(scored.read_text()), "report_sha256": sha256(edited).hexdigest()}))
+
+    with pytest.raises(ValueError, match="published report does not match the scored ledger entry"):
+        load_proposals(run)
+
+
 def test_deleting_the_report_does_not_reopen_the_ledger(run: Path) -> None:
     _fill(run, {"model": 0, "human": 0, "random": 0})
     _score(run)
@@ -557,3 +570,24 @@ def test_entry_without_kind_is_rejected(run: Path) -> None:
 
     with pytest.raises(ValueError, match="entry 0 has unknown kind None"):
         load_proposals(run)
+
+
+@pytest.mark.parametrize(
+    ("entry", "message"),
+    [
+        ({"kind": "scored"}, "entry 0 has a malformed report hash"),
+        ({"kind": "scored", "report_sha256": "AB" * 32}, "entry 0 has a malformed report hash"),
+        ({"kind": "draft"}, "entry 0 has a malformed draft"),
+        ({"kind": "draft", "draft": {"proposal_id": "human-0"}}, "entry 0 has a malformed draft"),
+        ({"kind": "gate_run"}, "entry 0 has a malformed gate run"),
+        ({"kind": "gate_run", "gate_run": ["human-0"]}, "entry 0 has a malformed gate run"),
+    ],
+)
+def test_entry_with_missing_keys_is_rejected(run: Path, entry: dict[str, object], message: str) -> None:
+    _forge(run, entry)
+
+    with pytest.raises(ValueError, match=message):
+        load_proposals(run)
+    with pytest.raises(ValueError, match=message):
+        record_draft(run, _draft("human", 1))
+    assert len(list((run / "trials").iterdir())) == 1
