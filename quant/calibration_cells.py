@@ -7,12 +7,13 @@ from decimal import Decimal, localcontext
 from hashlib import sha256
 from itertools import product
 from json import dumps
-from math import fsum, isfinite, log, log1p, sqrt
+from math import fsum, log, log1p, sqrt
 from typing import ClassVar, Literal
 
 import numpy as np
 from scipy.special import expit  # type: ignore[import-untyped]
 
+from quant._json import exact_decimal
 from quant.calibration import FloatArray, LabelSource, Observation, Scores, fit_platt
 
 _DAY_MS = 86_400_000
@@ -34,15 +35,6 @@ def _probability(price: Decimal) -> float:
     if not 0 < value < 1 or Decimal(str(value)) != price:
         raise ValueError("expected a price that round-trips through the shortest binary64 decimal")
     return value
-
-
-def _decimal(value: float) -> Decimal:
-    if not isfinite(value):
-        raise ArithmeticError("expected a finite statistical estimate")
-    result = Decimal.from_float(value)
-    if float(result) != value:
-        raise ArithmeticError("expected an exact binary64 round trip")
-    return result
 
 
 @dataclass(frozen=True)
@@ -251,8 +243,8 @@ def _prediction(row: Snapshot, key: CellKey, parent: _Estimate, fit: _Estimate, 
     probability = _predict(fit, features)
     derivative = probability * (1 - probability)
     sd = min(1.0, derivative * sqrt(max(0.0, float(features @ fit.covariance @ features))))
-    calibrated = _decimal(probability)
-    uncertainty = _decimal(sd)
+    calibrated = exact_decimal(probability)
+    uncertainty = exact_decimal(sd)
     with localcontext(prec=1100):
         edge = abs(calibrated - row.price) - uncertainty
     return Prediction(
@@ -261,7 +253,7 @@ def _prediction(row: Snapshot, key: CellKey, parent: _Estimate, fit: _Estimate, 
         key,
         method,
         row.price,
-        _decimal(_predict(parent, features)),
+        exact_decimal(_predict(parent, features)),
         calibrated,
         uncertainty,
         edge,
