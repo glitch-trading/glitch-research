@@ -327,7 +327,15 @@ def test_the_anchor_log_must_live_outside_the_run(run: Path) -> None:
     assert list((run / "trials").iterdir()) == []
 
 
-@pytest.mark.parametrize("line", ["{}", "not json", '{"schema": "proposer-anchor-v1", "genesis_sha256": 1}'])
+@pytest.mark.parametrize(
+    "line",
+    [
+        "{}",
+        "not json",
+        '{"schema": "proposer-anchor-v1", "genesis_sha256": 1}',
+        json.dumps({"schema": "proposer-anchor-v1", "genesis_sha256": "ab" * 32, "head_sha256": "cd" * 32, "x": 1}),
+    ],
+)
 def test_a_malformed_anchor_log_is_rejected(run: Path, line: str) -> None:
     _anchors(run).write_text(line + "\n")
 

@@ -12,7 +12,7 @@ from hashlib import sha256
 from pathlib import Path
 from typing import Any
 
-from quant._json import json_line, publish
+from quant._json import fields, json_line, publish, string
 from quant.proposer_gates import GateRun, check_gate_run, check_same_gates
 from quant.proposer_trial import (
     Arm,
@@ -97,15 +97,14 @@ def _anchored_head(run: Path, anchors: Path, genesis: str) -> str | None:
     heads = []
     for number, line in enumerate(anchors.read_text().splitlines(), 1):
         try:
-            anchor = json.loads(line)
-            if anchor["schema"] != ANCHOR_SCHEMA or not all(
-                _SHA256.fullmatch(anchor[key]) for key in ("genesis_sha256", "head_sha256")
-            ):
+            schema, *hashes = fields(json.loads(line), "schema", "genesis_sha256", "head_sha256")
+            anchor_genesis, head = map(string, hashes)
+            if schema != ANCHOR_SCHEMA or not all(map(_SHA256.fullmatch, (anchor_genesis, head))):
                 raise ValueError
-        except (ValueError, KeyError, TypeError) as error:
+        except ValueError as error:
             raise ValueError(f"ledger anchor log line {number} is malformed") from error
-        if anchor["genesis_sha256"] == genesis:
-            heads.append(anchor["head_sha256"])
+        if anchor_genesis == genesis:
+            heads.append(head)
     if len(heads) > 1:
         raise ValueError("the study is anchored more than once")
     return heads[0] if heads else None
