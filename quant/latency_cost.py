@@ -5,6 +5,8 @@ from dataclasses import dataclass, field
 from decimal import Context, Decimal, DecimalException, localcontext
 from typing import Literal
 
+from quant._json import milliseconds
+
 
 @dataclass(frozen=True)
 class Tick:
@@ -13,7 +15,7 @@ class Tick:
     causal_sigma: Decimal
 
     def __post_init__(self) -> None:
-        _milliseconds(self.time_ms)
+        milliseconds(self.time_ms)
         _finite_decimal(self.mid)
         _finite_decimal(self.causal_sigma)
         if self.mid <= 0 or self.causal_sigma < 0:
@@ -32,7 +34,7 @@ class Cell:
 
     def __post_init__(self) -> None:
         for value in (self.latency_ms, self.expiry_ms, self.averaging_window_ms):
-            _milliseconds(value)
+            milliseconds(value)
         if not 0 < self.latency_ms <= self.expiry_ms:
             raise ValueError("expected positive latency no longer than time to expiry")
         if self.averaging_window_ms not in (0, 60_000) or self.expiry_ms < self.averaging_window_ms:
@@ -57,8 +59,8 @@ class Declaration:
     def __post_init__(self) -> None:
         if self.asset not in ("BTC", "ETH", "SOL") or self.provenance not in ("synthetic", "exploratory"):
             raise ValueError("expected BTC, ETH or SOL and synthetic or exploratory provenance")
-        _milliseconds(self.evaluation_start_ms)
-        _milliseconds(self.max_endpoint_age_ms)
+        milliseconds(self.evaluation_start_ms)
+        milliseconds(self.max_endpoint_age_ms)
         _finite_decimal(self.high_sigma_threshold)
         if self.high_sigma_threshold <= 0:
             raise ValueError("expected a positive cutoff for the high volatility regime")
@@ -86,11 +88,6 @@ class Report:
     underlying: str = field(init=False, default="Hyperliquid (proxy)")
     cost_units: str = field(init=False, default="probability units")
     float_values: tuple[str, ...] = field(init=False, default=())
-
-
-def _milliseconds(value: int) -> None:
-    if type(value) is not int or value < 0:
-        raise ValueError("expected nonnegative integer milliseconds")
 
 
 def _finite_decimal(value: Decimal) -> None:
