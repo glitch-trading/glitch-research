@@ -48,6 +48,10 @@ def _draft(arm: Arm, index: int) -> Draft:
     )
 
 
+def _anchors(run: Path) -> Path:
+    return run.parent / "anchors.jsonl"
+
+
 @pytest.fixture
 def run(tmp_path: Path) -> Path:
     path = tmp_path / "study"
@@ -62,18 +66,18 @@ def _gate_run(arm: Arm, index: int, verdict: str) -> GateRun:
 def _fill(run: Path, passed: dict[Arm, int], rejected: int = 0, skip: str | None = None) -> None:
     for arm, wins in passed.items():
         for index in range(DECLARATION.trials_per_arm):
-            record_draft(run, _draft(arm, index))
+            record_draft(run, _anchors(run), _draft(arm, index))
             if arm == "model" and index >= DECLARATION.trials_per_arm - rejected:
-                record_review(run, f"{arm}-{index}", "rejected", None)
+                record_review(run, _anchors(run), f"{arm}-{index}", "rejected", None)
                 continue
             verdict = "passed" if index < wins else "failed"
-            record_review(run, f"{arm}-{index}", "accepted", verdict)  # type: ignore[arg-type]
+            record_review(run, _anchors(run), f"{arm}-{index}", "accepted", verdict)  # type: ignore[arg-type]
             if f"{arm}-{index}" != skip:
-                record_gate_run(run, _gate_run(arm, index, verdict))
+                record_gate_run(run, _anchors(run), _gate_run(arm, index, verdict))
 
 
 def _score(run: Path) -> ProposerStudyReport:
-    return evaluate_proposer_ledger(run)
+    return evaluate_proposer_ledger(run, _anchors(run))
 
 
 def test_ledger_report_matches_in_memory_scoring(run: Path) -> None:
@@ -81,7 +85,9 @@ def test_ledger_report_matches_in_memory_scoring(run: Path) -> None:
 
     report = _score(run)
 
-    assert report == evaluate_proposer_study(DECLARATION, load_proposals(run), load_gate_runs(run))
+    assert report == evaluate_proposer_study(
+        DECLARATION, load_proposals(run, _anchors(run)), load_gate_runs(run, _anchors(run))
+    )
     model = report.arms[0]
     assert (model.trials, model.accepted, model.validated) == (10, 6, 3)
     assert model.cost_usd == Decimal("2.50")
@@ -114,9 +120,9 @@ def test_a_gate_run_under_different_gates_is_not_recorded(run: Path, changes: di
     entries = sorted((run / "trials").iterdir())
 
     with pytest.raises(ValueError, match=message):
-        record_gate_run(run, replace(_gate_run("random", 0, "failed"), **changes))  # type: ignore[arg-type]
+        record_gate_run(run, _anchors(run), replace(_gate_run("random", 0, "failed"), **changes))  # type: ignore[arg-type]
     assert sorted((run / "trials").iterdir()) == entries
-    record_gate_run(run, _gate_run("random", 0, "failed"))
+    record_gate_run(run, _anchors(run), _gate_run("random", 0, "failed"))
     _score(run)
 
 
@@ -129,23 +135,23 @@ def test_scoring_refuses_an_accepted_trial_with_no_gate_run(run: Path) -> None:
 
 
 def test_a_gate_run_needs_an_accepted_review(run: Path) -> None:
-    record_draft(run, _draft("human", 0))
+    record_draft(run, _anchors(run), _draft("human", 0))
     with pytest.raises(ValueError, match="human-0 entered the gates without an accepted proposal"):
-        record_gate_run(run, _gate_run("human", 0, "failed"))
-    record_draft(run, _draft("model", 0))
-    record_review(run, "model-0", "rejected", None)
+        record_gate_run(run, _anchors(run), _gate_run("human", 0, "failed"))
+    record_draft(run, _anchors(run), _draft("model", 0))
+    record_review(run, _anchors(run), "model-0", "rejected", None)
     with pytest.raises(ValueError, match="model-0 entered the gates without an accepted proposal"):
-        record_gate_run(run, _gate_run("model", 0, "failed"))
+        record_gate_run(run, _anchors(run), _gate_run("model", 0, "failed"))
     assert len(list((run / "trials").iterdir())) == 3
 
 
 def test_a_gate_run_cannot_be_recorded_twice(run: Path) -> None:
-    record_draft(run, _draft("human", 0))
-    record_review(run, "human-0", "accepted", "failed")
-    record_gate_run(run, _gate_run("human", 0, "failed"))
+    record_draft(run, _anchors(run), _draft("human", 0))
+    record_review(run, _anchors(run), "human-0", "accepted", "failed")
+    record_gate_run(run, _anchors(run), _gate_run("human", 0, "failed"))
 
     with pytest.raises(ValueError, match="human-0 already has a gate run"):
-        record_gate_run(run, _gate_run("human", 0, "failed"))
+        record_gate_run(run, _anchors(run), _gate_run("human", 0, "failed"))
 
 
 def test_an_edited_gate_run_breaks_the_chain(run: Path) -> None:
@@ -170,7 +176,9 @@ def test_a_forged_gate_run_under_other_gates_blocks_scoring(run: Path) -> None:
 
 def test_the_in_memory_path_renders_the_ledger_gates(run: Path) -> None:
     _fill(run, {"model": 8, "human": 1, "random": 0})
-    report = evaluate_proposer_study(DECLARATION, load_proposals(run), load_gate_runs(run))
+    report = evaluate_proposer_study(
+        DECLARATION, load_proposals(run, _anchors(run)), load_gate_runs(run, _anchors(run))
+    )
 
     assert report == _score(run)
     assert f"- gates sha256: `{GATES}`" in render_proposer_report(DECLARATION, report)
@@ -178,7 +186,7 @@ def test_the_in_memory_path_renders_the_ledger_gates(run: Path) -> None:
 
 def test_unreviewed_draft_blocks_scoring(run: Path) -> None:
     _fill(run, {"model": 2, "human": 1, "random": 0})
-    record_draft(run, _draft("model", 99))
+    record_draft(run, _anchors(run), _draft("model", 99))
 
     with pytest.raises(ValueError, match="1 drafted trial\\(s\\) await review: model-99"):
         _score(run)
@@ -187,22 +195,22 @@ def test_unreviewed_draft_blocks_scoring(run: Path) -> None:
 
 def test_extra_reviewed_draft_still_counts(run: Path) -> None:
     _fill(run, {"model": 2, "human": 1, "random": 0})
-    record_draft(run, _draft("model", 99))
-    record_review(run, "model-99", "rejected", None)
+    record_draft(run, _anchors(run), _draft("model", 99))
+    record_review(run, _anchors(run), "model-99", "rejected", None)
 
     with pytest.raises(ValueError, match="exactly 10 trials in the model arm"):
         _score(run)
 
 
 def test_drafts_and_reviews_cannot_be_rewritten(run: Path) -> None:
-    record_draft(run, _draft("human", 0))
-    record_review(run, "human-0", "accepted", "failed")
+    record_draft(run, _anchors(run), _draft("human", 0))
+    record_review(run, _anchors(run), "human-0", "accepted", "failed")
     before = {path.name: path.read_bytes() for path in (run / "trials").iterdir()}
 
     with pytest.raises(ValueError, match="human-0 is already recorded"):
-        record_draft(run, replace(_draft("human", 0), falsifier="something easier"))
+        record_draft(run, _anchors(run), replace(_draft("human", 0), falsifier="something easier"))
     with pytest.raises(ValueError, match="human-0 is already reviewed"):
-        record_review(run, "human-0", "accepted", "passed")
+        record_review(run, _anchors(run), "human-0", "accepted", "passed")
     with pytest.raises(FileExistsError):
         publish(run / "trials" / "000001.json", {})
     assert {path.name: path.read_bytes() for path in (run / "trials").iterdir()} == before
@@ -222,7 +230,7 @@ def test_edited_entry_breaks_the_chain(run: Path) -> None:
     with pytest.raises(ValueError, match="chain breaks at entry 2"):
         _score(run)
     with pytest.raises(ValueError, match="chain breaks at entry 2"):
-        record_draft(run, _draft("human", 99))
+        record_draft(run, _anchors(run), _draft("human", 99))
 
 
 def test_deleted_entries_break_the_chain(run: Path) -> None:
@@ -231,7 +239,7 @@ def test_deleted_entries_break_the_chain(run: Path) -> None:
         _entry(run, seq).unlink()
 
     with pytest.raises(ValueError, match="chain breaks at entry 0"):
-        record_draft(run, _draft("model", 0))
+        record_draft(run, _anchors(run), _draft("model", 0))
 
 
 def test_report_pins_the_ledger_head(run: Path) -> None:
@@ -243,8 +251,106 @@ def test_report_pins_the_ledger_head(run: Path) -> None:
 
     raw = json.loads(last.read_text())
     last.write_text(json.dumps({**raw, "gate_run": {**raw["gate_run"], "verdict": "passed"}}))
+    with pytest.raises(ValueError, match="does not end at its anchored head"):
+        load_proposals(run, _anchors(run))
+
+
+def test_report_must_name_the_anchored_head(run: Path) -> None:
+    _fill(run, {"model": 0, "human": 0, "random": 0})
+    _score(run)
+    report = run / "report.json"
+    report.write_text(json.dumps({**json.loads(report.read_text()), "ledger_head_sha256": "ab" * 32}))
+
     with pytest.raises(ValueError, match="no longer matches its published report"):
-        load_proposals(run)
+        load_proposals(run, _anchors(run))
+
+
+def test_scoring_anchors_the_head_outside_the_run(run: Path) -> None:
+    _fill(run, {"model": 0, "human": 0, "random": 0})
+    _score(run)
+
+    (anchor,) = [json.loads(line) for line in _anchors(run).read_text().splitlines()]
+    assert anchor == {
+        "schema": "proposer-anchor-v1",
+        "genesis_sha256": sha256((run / "declaration.json").read_bytes()).hexdigest(),
+        "head_sha256": json.loads((run / "report.json").read_text())["ledger_head_sha256"],
+    }
+
+
+def test_a_truncated_tail_is_rejected(run: Path) -> None:
+    _fill(run, {"model": 0, "human": 0, "random": 0})
+    _score(run)
+    sorted((run / "trials").iterdir())[-1].unlink()
+    (run / "report.json").unlink()
+    entries = sorted((run / "trials").iterdir())
+
+    with pytest.raises(ValueError, match="does not end at its anchored head"):
+        record_draft(run, _anchors(run), _draft("human", 99))
+    with pytest.raises(ValueError, match="does not end at its anchored head"):
+        load_proposals(run, _anchors(run))
+    assert sorted((run / "trials").iterdir()) == entries
+
+
+def test_a_deleted_report_does_not_reopen_the_study(run: Path) -> None:
+    _fill(run, {"model": 0, "human": 0, "random": 0})
+    _score(run)
+    (run / "report.json").unlink()
+
+    with pytest.raises(ValueError, match="already scored"):
+        record_draft(run, _anchors(run), _draft("human", 99))
+    with pytest.raises(ValueError, match="already scored"):
+        _score(run)
+
+
+def test_a_scored_study_cannot_be_redeclared_elsewhere(run: Path) -> None:
+    _fill(run, {"model": 0, "human": 0, "random": 0})
+    _score(run)
+    again = run.parent / "again"
+    declare_proposer_study(again, DECLARATION)
+
+    with pytest.raises(ValueError, match="does not end at its anchored head"):
+        record_draft(again, _anchors(run), _draft("human", 0))
+
+
+def test_a_report_without_an_anchor_is_rejected(run: Path) -> None:
+    _fill(run, {"model": 0, "human": 0, "random": 0})
+    _score(run)
+    _anchors(run).unlink()
+
+    with pytest.raises(ValueError, match="no anchored ledger head"):
+        load_proposals(run, _anchors(run))
+
+
+def test_the_anchor_log_must_live_outside_the_run(run: Path) -> None:
+    with pytest.raises(ValueError, match="outside the run directory"):
+        record_draft(run, run / "trials" / "anchors.jsonl", _draft("human", 0))
+    assert list((run / "trials").iterdir()) == []
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "{}",
+        "not json",
+        '{"schema": "proposer-anchor-v1", "genesis_sha256": 1}',
+        json.dumps({"schema": "proposer-anchor-v1", "genesis_sha256": "ab" * 32, "head_sha256": "cd" * 32, "x": 1}),
+    ],
+)
+def test_a_malformed_anchor_log_is_rejected(run: Path, line: str) -> None:
+    _anchors(run).write_text(line + "\n")
+
+    with pytest.raises(ValueError, match="anchor log line 1 is malformed"):
+        load_proposals(run, _anchors(run))
+
+
+def test_a_study_anchored_twice_is_rejected(run: Path) -> None:
+    _fill(run, {"model": 0, "human": 0, "random": 0})
+    _score(run)
+    anchors = _anchors(run)
+    anchors.write_text(anchors.read_text() * 2)
+
+    with pytest.raises(ValueError, match="anchored more than once"):
+        load_proposals(run, anchors)
 
 
 def test_ledger_is_closed_once_scored(run: Path) -> None:
@@ -253,7 +359,7 @@ def test_ledger_is_closed_once_scored(run: Path) -> None:
     entries = sorted((run / "trials").iterdir())
 
     with pytest.raises(ValueError, match="already scored"):
-        record_draft(run, _draft("human", 99))
+        record_draft(run, _anchors(run), _draft("human", 99))
     assert sorted((run / "trials").iterdir()) == entries
 
 
@@ -290,8 +396,9 @@ def test_report_is_published_once(run: Path) -> None:
     _fill(run, {"model": 0, "human": 0, "random": 0})
     _score(run)
 
-    with pytest.raises(FileExistsError):
+    with pytest.raises(ValueError, match="already scored"):
         _score(run)
+    assert len(_anchors(run).read_text().splitlines()) == 1
 
 
 def test_study_cannot_be_declared_twice(run: Path) -> None:
@@ -306,7 +413,7 @@ def test_edited_declaration_is_rejected(run: Path) -> None:
     path.write_text(json.dumps(raw))
 
     with pytest.raises(ValueError, match="does not match its hash"):
-        record_draft(run, _draft("human", 0))
+        record_draft(run, _anchors(run), _draft("human", 0))
 
 
 @pytest.mark.parametrize(
@@ -325,29 +432,29 @@ def test_edited_declaration_is_rejected(run: Path) -> None:
 )
 def test_rejects_invalid_model_draft(run: Path, change: dict[str, object], message: str) -> None:
     with pytest.raises(ValueError, match=message):
-        record_draft(run, replace(_draft("model", 0), **change))  # type: ignore[arg-type]
+        record_draft(run, _anchors(run), replace(_draft("model", 0), **change))  # type: ignore[arg-type]
     assert list((run / "trials").iterdir()) == []
 
 
 def test_rejects_control_with_prompt_hash(run: Path) -> None:
     with pytest.raises(ValueError, match="record the checked prompt hash"):
-        record_draft(run, replace(_draft("human", 0), prompt_sha256=PROMPT_SHA256))
+        record_draft(run, _anchors(run), replace(_draft("human", 0), prompt_sha256=PROMPT_SHA256))
 
 
 def test_rejects_inconsistent_review(run: Path) -> None:
-    record_draft(run, _draft("model", 0))
+    record_draft(run, _anchors(run), _draft("model", 0))
 
     with pytest.raises(ValueError, match="only accepted proposals enter the gates"):
-        record_review(run, "model-0", "rejected", "passed")
+        record_review(run, _anchors(run), "model-0", "rejected", "passed")
     with pytest.raises(ValueError, match="only accepted proposals enter the gates"):
-        record_review(run, "model-0", "accepted", None)
+        record_review(run, _anchors(run), "model-0", "accepted", None)
     assert not (run / "trials" / "model-0.review.json").exists()
 
 
 @pytest.mark.parametrize("proposal_id", ["human-0", "../escape"])
 def test_review_requires_a_recorded_draft(run: Path, proposal_id: str) -> None:
     with pytest.raises(ValueError, match="has no recorded draft"):
-        record_review(run, proposal_id, "accepted", "passed")
+        record_review(run, _anchors(run), proposal_id, "accepted", "passed")
     assert list((run / "trials").iterdir()) == []
 
 
@@ -372,54 +479,54 @@ def test_review_without_a_draft_is_rejected(run: Path) -> None:
 
 def test_review_before_its_draft_is_rejected(run: Path) -> None:
     _forge(run, _review("human-0"))
-    record_draft(run, _draft("human", 0))
+    record_draft(run, _anchors(run), _draft("human", 0))
 
     with pytest.raises(ValueError, match="'human-0' has no earlier draft"):
-        load_proposals(run)
+        load_proposals(run, _anchors(run))
 
 
 def test_duplicate_draft_is_rejected(run: Path) -> None:
-    record_draft(run, _draft("human", 0))
+    record_draft(run, _anchors(run), _draft("human", 0))
     _forge(run, {"kind": "draft", "draft": asdict(replace(_draft("human", 0), falsifier="something easier"))})
 
     with pytest.raises(ValueError, match="repeats a draft, review or gate run"):
-        load_proposals(run)
+        load_proposals(run, _anchors(run))
 
 
 def test_duplicate_review_is_rejected(run: Path) -> None:
-    record_draft(run, _draft("human", 0))
-    record_review(run, "human-0", "accepted", "failed")
+    record_draft(run, _anchors(run), _draft("human", 0))
+    record_review(run, _anchors(run), "human-0", "accepted", "failed")
     _forge(run, {**_review("human-0"), "verdict": "passed"})
 
     with pytest.raises(ValueError, match="repeats a draft, review or gate run"):
-        load_proposals(run)
+        load_proposals(run, _anchors(run))
 
 
 def test_gate_run_before_its_review_is_rejected(run: Path) -> None:
-    record_draft(run, _draft("human", 0))
+    record_draft(run, _anchors(run), _draft("human", 0))
     _forge(run, {"kind": "gate_run", "gate_run": asdict(_gate_run("human", 0, "failed"))})
-    record_review(run, "human-0", "accepted", "failed")
+    record_review(run, _anchors(run), "human-0", "accepted", "failed")
 
     with pytest.raises(ValueError, match="gate run of 'human-0' has no earlier review"):
-        load_proposals(run)
+        load_proposals(run, _anchors(run))
 
 
 def test_duplicate_gate_run_is_rejected(run: Path) -> None:
-    record_draft(run, _draft("human", 0))
-    record_review(run, "human-0", "accepted", "failed")
-    record_gate_run(run, _gate_run("human", 0, "failed"))
+    record_draft(run, _anchors(run), _draft("human", 0))
+    record_review(run, _anchors(run), "human-0", "accepted", "failed")
+    record_gate_run(run, _anchors(run), _gate_run("human", 0, "failed"))
     _forge(run, {"kind": "gate_run", "gate_run": asdict(_gate_run("human", 0, "failed"))})
 
     with pytest.raises(ValueError, match="repeats a draft, review or gate run"):
-        load_proposals(run)
+        load_proposals(run, _anchors(run))
 
 
 def test_unknown_entry_kind_is_rejected(run: Path) -> None:
-    record_draft(run, _draft("human", 0))
+    record_draft(run, _anchors(run), _draft("human", 0))
     _forge(run, {"kind": "note", "proposal_id": "human-0"})
 
     with pytest.raises(ValueError, match="entry 1 has unknown kind 'note'"):
-        load_proposals(run)
+        load_proposals(run, _anchors(run))
 
 
 def test_an_old_format_ledger_fails_with_a_schema_error(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -431,11 +538,11 @@ def test_an_old_format_ledger_fails_with_a_schema_error(tmp_path: Path, monkeypa
         _score(run)
 
     for read in (
-        load_gate_runs,
-        load_proposals,
-        lambda run: record_draft(run, _draft("human", 99)),
-        lambda run: record_review(run, "human-0", "accepted", "failed"),
-        lambda run: record_gate_run(run, _gate_run("human", 0, "failed")),
+        lambda run: load_gate_runs(run, _anchors(run)),
+        lambda run: load_proposals(run, _anchors(run)),
+        lambda run: record_draft(run, _anchors(run), _draft("human", 99)),
+        lambda run: record_review(run, _anchors(run), "human-0", "accepted", "failed"),
+        lambda run: record_gate_run(run, _anchors(run), _gate_run("human", 0, "failed")),
     ):
         with pytest.raises(
             ValueError, match="uses schema 'proposer-study-v1', but this version reads 'proposer-study-v2'"
@@ -456,22 +563,22 @@ def test_an_old_format_ledger_fails_with_a_schema_error(tmp_path: Path, monkeypa
     ],
 )
 def test_a_malformed_gate_run_entry_is_rejected(run: Path, entry: dict[str, object]) -> None:
-    record_draft(run, _draft("human", 0))
-    record_review(run, "human-0", "accepted", "failed")
+    record_draft(run, _anchors(run), _draft("human", 0))
+    record_review(run, _anchors(run), "human-0", "accepted", "failed")
     _forge(run, entry)
 
     with pytest.raises(ValueError, match="entry 2 has a malformed gate run"):
-        load_gate_runs(run)
+        load_gate_runs(run, _anchors(run))
 
 
 def test_a_gate_run_is_not_appended_to_a_ledger_that_fails_to_load(run: Path) -> None:
-    record_draft(run, _draft("human", 0))
-    record_review(run, "human-0", "accepted", "failed")
+    record_draft(run, _anchors(run), _draft("human", 0))
+    record_review(run, _anchors(run), "human-0", "accepted", "failed")
     _forge(run, _review("human-99"))
     entries = sorted((run / "trials").iterdir())
 
     with pytest.raises(ValueError, match="'human-99' has no earlier draft"):
-        load_gate_runs(run)
+        load_gate_runs(run, _anchors(run))
     with pytest.raises(ValueError, match="'human-99' has no earlier draft"):
-        record_gate_run(run, _gate_run("human", 0, "failed"))
+        record_gate_run(run, _anchors(run), _gate_run("human", 0, "failed"))
     assert sorted((run / "trials").iterdir()) == entries
