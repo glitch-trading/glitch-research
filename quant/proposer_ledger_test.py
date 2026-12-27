@@ -5,6 +5,7 @@ import os
 import stat
 import subprocess
 import sys
+from collections.abc import Callable
 from dataclasses import asdict, replace
 from decimal import Decimal
 from hashlib import sha256
@@ -13,7 +14,7 @@ from pathlib import Path
 import pytest
 
 from quant import proposer_ledger
-from quant._json import publish
+from quant._json import json_line, publish
 from quant.proposer_ledger import (
     Draft,
     declare_proposer_study,
@@ -234,16 +235,47 @@ def test_deleted_entries_break_the_chain(run: Path) -> None:
         record_draft(run, _draft("model", 0))
 
 
-def test_report_pins_the_ledger_head(run: Path) -> None:
+def test_scored_entry_pins_the_report(run: Path) -> None:
     _fill(run, {"model": 0, "human": 0, "random": 0})
     _score(run)
-    last = sorted((run / "trials").iterdir())[-1]
+    *_, last, scored = sorted((run / "trials").iterdir())
+    entry = json.loads(scored.read_text())
     published = json.loads((run / "report.json").read_text())
-    assert published["ledger_head_sha256"] == sha256(last.read_bytes()).hexdigest()
 
+    assert entry["kind"] == "scored"
+    assert entry["prev"] == published["ledger_head_sha256"] == sha256(last.read_bytes()).hexdigest()
+    assert entry["report_sha256"] == sha256((run / "report.json").read_bytes()).hexdigest()
+
+
+def test_edited_gate_run_after_scoring_breaks_the_chain(run: Path) -> None:
+    _fill(run, {"model": 0, "human": 0, "random": 0})
+    _score(run)
+    *_, last, _ = sorted((run / "trials").iterdir())
     raw = json.loads(last.read_text())
     last.write_text(json.dumps({**raw, "gate_run": {**raw["gate_run"], "verdict": "passed"}}))
-    with pytest.raises(ValueError, match="no longer matches its published report"):
+
+    with pytest.raises(ValueError, match="chain breaks at entry 90"):
+        load_proposals(run)
+
+
+def test_edited_report_is_rejected(run: Path) -> None:
+    _fill(run, {"model": 0, "human": 0, "random": 0})
+    _score(run)
+    report = run / "report.json"
+    report.write_text(json.dumps({**json.loads(report.read_text()), "decision": "model_better"}))
+
+    with pytest.raises(ValueError, match="published report does not match the scored ledger entry"):
+        load_proposals(run)
+
+
+def test_edited_gate_runs_in_the_report_are_rejected(run: Path) -> None:
+    _fill(run, {"model": 0, "human": 0, "random": 0})
+    _score(run)
+    report = run / "report.json"
+    raw = json.loads(report.read_text())
+    report.write_text(json.dumps({**raw, "gate_runs": raw["gate_runs"][1:]}))
+
+    with pytest.raises(ValueError, match="published report does not match the scored ledger entry"):
         load_proposals(run)
 
 
@@ -254,7 +286,54 @@ def test_ledger_is_closed_once_scored(run: Path) -> None:
 
     with pytest.raises(ValueError, match="already scored"):
         record_draft(run, _draft("human", 99))
+    with pytest.raises(ValueError, match="already scored"):
+        _score(run)
     assert sorted((run / "trials").iterdir()) == entries
+
+
+def test_report_edited_with_its_scored_hash_is_rejected(run: Path) -> None:
+    _fill(run, {"model": 0, "human": 0, "random": 0})
+    _score(run)
+    report = run / "report.json"
+    edited = json_line({**json.loads(report.read_text()), "decision": "model_better"})
+    report.write_bytes(edited)
+    scored = sorted((run / "trials").iterdir())[-1]
+    scored.write_bytes(json_line({**json.loads(scored.read_text()), "report_sha256": sha256(edited).hexdigest()}))
+
+    with pytest.raises(ValueError, match="published report does not match the scored ledger entry"):
+        load_proposals(run)
+
+
+def test_deleting_the_report_does_not_reopen_the_ledger(run: Path) -> None:
+    _fill(run, {"model": 0, "human": 0, "random": 0})
+    _score(run)
+    (run / "report.json").unlink()
+    entries = sorted((run / "trials").iterdir())
+
+    with pytest.raises(ValueError, match="already scored"):
+        record_draft(run, _draft("human", 99))
+    with pytest.raises(ValueError, match="does not match the scored ledger entry"):
+        load_proposals(run)
+    assert sorted((run / "trials").iterdir()) == entries
+
+
+def test_entry_after_scored_is_rejected(run: Path) -> None:
+    _fill(run, {"model": 0, "human": 0, "random": 0})
+    _score(run)
+    _forge(run, {"kind": "draft", "draft": asdict(_draft("human", 99))})
+
+    with pytest.raises(ValueError, match="entry 91 follows the scored entry"):
+        load_proposals(run)
+    with pytest.raises(ValueError, match="entry 91 follows the scored entry"):
+        record_review(run, "human-99", "rejected", None)
+
+
+def test_report_outside_the_ledger_is_rejected(run: Path) -> None:
+    _fill(run, {"model": 0, "human": 0, "random": 0})
+    publish(run / "report.json", {"schema": "proposer-study-v1"})
+
+    with pytest.raises(ValueError, match="no scored entry"):
+        _score(run)
 
 
 def test_crash_before_link_does_not_wedge_the_path(tmp_path: Path) -> None:
@@ -289,9 +368,11 @@ def test_publish_syncs_the_file_and_its_directory(tmp_path: Path, monkeypatch: p
 def test_report_is_published_once(run: Path) -> None:
     _fill(run, {"model": 0, "human": 0, "random": 0})
     _score(run)
+    published = (run / "report.json").read_bytes()
 
-    with pytest.raises(FileExistsError):
+    with pytest.raises(ValueError, match="already scored"):
         _score(run)
+    assert (run / "report.json").read_bytes() == published
 
 
 def test_study_cannot_be_declared_twice(run: Path) -> None:
@@ -372,7 +453,7 @@ def test_review_without_a_draft_is_rejected(run: Path) -> None:
 
 def test_review_before_its_draft_is_rejected(run: Path) -> None:
     _forge(run, _review("human-0"))
-    record_draft(run, _draft("human", 0))
+    _forge(run, {"kind": "draft", "draft": asdict(_draft("human", 0))})
 
     with pytest.raises(ValueError, match="'human-0' has no earlier draft"):
         load_proposals(run)
@@ -398,7 +479,7 @@ def test_duplicate_review_is_rejected(run: Path) -> None:
 def test_gate_run_before_its_review_is_rejected(run: Path) -> None:
     record_draft(run, _draft("human", 0))
     _forge(run, {"kind": "gate_run", "gate_run": asdict(_gate_run("human", 0, "failed"))})
-    record_review(run, "human-0", "accepted", "failed")
+    _forge(run, _review("human-0"))
 
     with pytest.raises(ValueError, match="gate run of 'human-0' has no earlier review"):
         load_proposals(run)
@@ -475,3 +556,194 @@ def test_a_gate_run_is_not_appended_to_a_ledger_that_fails_to_load(run: Path) ->
     with pytest.raises(ValueError, match="'human-99' has no earlier draft"):
         record_gate_run(run, _gate_run("human", 0, "failed"))
     assert sorted((run / "trials").iterdir()) == entries
+
+
+def test_append_walks_the_whole_ledger(run: Path) -> None:
+    _forge(run, _review("human-0"))
+
+    with pytest.raises(ValueError, match="'human-0' has no earlier draft"):
+        record_draft(run, _draft("human", 0))
+    assert len(list((run / "trials").iterdir())) == 1
+
+
+def test_entry_without_kind_is_rejected(run: Path) -> None:
+    _forge(run, {"proposal_id": "human-0"})
+
+    with pytest.raises(ValueError, match="entry 0 has unknown kind None"):
+        load_proposals(run)
+
+
+@pytest.mark.parametrize(
+    ("entry", "message"),
+    [
+        ({"kind": "scored"}, "entry 0 has a malformed report hash"),
+        ({"kind": "scored", "report_sha256": "AB" * 32}, "entry 0 has a malformed report hash"),
+        ({"kind": "draft"}, "entry 0 has a malformed draft"),
+        ({"kind": "draft", "draft": {"proposal_id": "human-0"}}, "entry 0 has a malformed draft"),
+        ({"kind": "gate_run"}, "entry 0 has a malformed gate run"),
+        ({"kind": "gate_run", "gate_run": ["human-0"]}, "entry 0 has a malformed gate run"),
+        (
+            {"kind": "gate_run", "gate_run": {**asdict(_gate_run("human", 0, "failed")), "proposal_id": ["human-0"]}},
+            "entry 0 has a malformed gate run",
+        ),
+    ],
+)
+def test_entry_with_missing_keys_is_rejected(run: Path, entry: dict[str, object], message: str) -> None:
+    _forge(run, entry)
+
+    with pytest.raises(ValueError, match=message):
+        load_proposals(run)
+    with pytest.raises(ValueError, match=message):
+        record_draft(run, _draft("human", 1))
+    assert len(list((run / "trials").iterdir())) == 1
+
+
+def _draft_entry(**changes: object) -> dict[str, object]:
+    return {"kind": "draft", "draft": {**asdict(_draft("human", 0)), **changes}}
+
+
+@pytest.mark.parametrize(
+    ("entry", "message"),
+    [
+        ({"kind": "review", "review": "accepted", "verdict": "failed"}, "entry 1 has a malformed review"),
+        ({"kind": "review", "proposal_id": "human-0", "verdict": None}, "entry 1 has a malformed review"),
+        ({"kind": "review", "proposal_id": "human-0", "review": "rejected"}, "entry 1 has a malformed review"),
+        ({**_review("human-0"), "proposal_id": ["human-0"]}, "entry 1 has a malformed review"),
+        ({**_review("human-0"), "review": "maybe"}, "entry 1 has a malformed review"),
+        ({**_review("human-0"), "verdict": "won"}, "entry 1 has a malformed review"),
+    ],
+)
+def test_malformed_review_is_rejected(run: Path, entry: dict[str, object], message: str) -> None:
+    _forge(run, _draft_entry())
+    _forge(run, entry)
+
+    with pytest.raises(ValueError, match=message):
+        load_proposals(run)
+    with pytest.raises(ValueError, match=message):
+        record_draft(run, _draft("human", 1))
+    assert len(list((run / "trials").iterdir())) == 2
+
+
+@pytest.mark.parametrize(
+    ("entry", "message"),
+    [
+        (_draft_entry(cost_usd="abc"), "expected a Decimal cost string, not 'abc'"),
+        (_draft_entry(cost_usd="NaN"), "finite nonnegative Decimal cost"),
+        (_draft_entry(cost_usd="-1"), "finite nonnegative Decimal cost"),
+        (_draft_entry(cost_usd=None), "expected a JSON string"),
+        (_draft_entry(cost_usd=0), "expected a JSON string"),
+        (_draft_entry(proposal_id=7), "expected a JSON string"),
+        (_draft_entry(drafted_at_ms="abc"), "nonnegative integer milliseconds"),
+        (_draft_entry(drafted_at_ms=None), "nonnegative integer milliseconds"),
+        (_draft_entry(hypothesis=None), "expected a JSON string"),
+        (_draft_entry(hypothesis=" "), "expected nonempty text"),
+        (_draft_entry(tokens="x"), "nonnegative integer count"),
+        (_draft_entry(arm="bogus"), "not 'bogus'"),
+        (_draft_entry(model=5), "expected a JSON string"),
+        (_draft_entry(prompt_sha256=7), "expected a JSON string"),
+        ({**_draft_entry(), "extra": 1}, "expected exactly these JSON fields"),
+        ({**_draft_entry(), "recorded_at_ms": "abc"}, "nonnegative integer milliseconds"),
+    ],
+)
+def test_malformed_draft_fields_are_rejected(run: Path, entry: dict[str, object], message: str) -> None:
+    _forge(run, entry)
+
+    for read in (load_proposals, lambda run: record_draft(run, _draft("human", 1))):
+        with pytest.raises(ValueError, match=f"entry 0 has a malformed draft: .*{message}"):
+            read(run)
+    assert len(list((run / "trials").iterdir())) == 1
+
+
+def _gate_run_entry(**changes: object) -> dict[str, object]:
+    return {"kind": "gate_run", "gate_run": {**asdict(_gate_run("human", 0, "failed")), **changes}}
+
+
+@pytest.mark.parametrize(
+    ("entry", "message"),
+    [
+        (_gate_run_entry(window_start_ms="abc"), "nonnegative integer milliseconds"),
+        (_gate_run_entry(window_end_ms=None), "nonnegative integer milliseconds"),
+        (_gate_run_entry(arm="bogus"), "not 'bogus'"),
+        (_gate_run_entry(verdict="won"), "not 'won'"),
+        (_gate_run_entry(gates_sha256=5), "expected a JSON string"),
+        ({**_gate_run_entry(), "extra": 1}, "expected exactly these JSON fields"),
+    ],
+)
+def test_malformed_gate_run_fields_are_rejected(run: Path, entry: dict[str, object], message: str) -> None:
+    record_draft(run, _draft("human", 0))
+    record_review(run, "human-0", "accepted", "failed")
+    _forge(run, entry)
+
+    for read in (load_gate_runs, lambda run: record_draft(run, _draft("human", 1))):
+        with pytest.raises(ValueError, match=f"entry 2 has a malformed gate run: .*{message}"):
+            read(run)
+    assert len(list((run / "trials").iterdir())) == 3
+
+
+def test_review_with_an_extra_key_is_rejected(run: Path) -> None:
+    _forge(run, _draft_entry())
+    _forge(run, {**_review("human-0"), "extra": 1})
+
+    for read in (load_proposals, lambda run: record_draft(run, _draft("human", 1))):
+        with pytest.raises(ValueError, match="entry 1 has a malformed review: expected exactly these JSON fields"):
+            read(run)
+    assert len(list((run / "trials").iterdir())) == 2
+
+
+def test_scored_entry_with_an_extra_key_is_rejected(run: Path) -> None:
+    _forge(run, {"kind": "scored", "report_sha256": "ab" * 32, "extra": 1})
+
+    for read in (load_proposals, lambda run: record_draft(run, _draft("human", 1))):
+        with pytest.raises(ValueError, match="entry 0 has a malformed report hash: expected exactly these JSON fields"):
+            read(run)
+    assert len(list((run / "trials").iterdir())) == 1
+
+
+def _scored_then_tail_deleted(run: Path) -> None:
+    _fill(run, {"model": 0, "human": 0, "random": 0})
+    _score(run)
+    sorted((run / "trials").iterdir())[-1].unlink()
+
+
+def _scored_by_the_unchained_writer(run: Path) -> None:
+    _fill(run, {"model": 0, "human": 0, "random": 0})
+    head = sha256(sorted((run / "trials").iterdir())[-1].read_bytes()).hexdigest()
+    report = evaluate_proposer_study(DECLARATION, load_proposals(run), load_gate_runs(run))
+    publish(run / "report.json", {"schema": proposer_ledger.SCHEMA, "ledger_head_sha256": head, **asdict(report)})
+
+
+@pytest.mark.parametrize("scored", [_scored_then_tail_deleted, _scored_by_the_unchained_writer])
+@pytest.mark.parametrize(
+    "write",
+    [
+        lambda run: record_draft(run, _draft("human", 99)),
+        lambda run: record_review(run, "human-0", "rejected", None),
+        lambda run: record_gate_run(run, _gate_run("human", 0, "failed")),
+    ],
+)
+def test_a_published_report_keeps_every_writer_closed(
+    run: Path, scored: Callable[[Path], None], write: Callable[[Path], None]
+) -> None:
+    scored(run)
+    entries = sorted((run / "trials").iterdir())
+
+    with pytest.raises(ValueError, match="report.json exists but the trial ledger has no scored entry"):
+        write(run)
+    assert sorted((run / "trials").iterdir()) == entries
+
+
+def test_a_draft_the_reader_would_reject_is_not_written(run: Path) -> None:
+    with pytest.raises(ValueError, match="malformed draft"):
+        record_draft(run, replace(_draft("human", 0), drafted_at_ms=2_000.0))  # type: ignore[arg-type]
+    assert not list((run / "trials").iterdir())
+
+
+def test_a_gate_run_the_reader_would_reject_is_not_written(run: Path) -> None:
+    record_draft(run, _draft("human", 0))
+    record_review(run, "human-0", "accepted", "failed")
+    entries = sorted((run / "trials").iterdir())
+
+    with pytest.raises(ValueError, match="malformed gate run"):
+        record_gate_run(run, replace(_gate_run("human", 0, "failed"), window_start_ms=-1))
+    assert sorted((run / "trials").iterdir()) == entries
+    record_gate_run(run, _gate_run("human", 0, "failed"))
