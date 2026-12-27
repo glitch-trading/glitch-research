@@ -3,15 +3,16 @@ from __future__ import annotations
 import json
 import re
 import time
+from collections.abc import Callable
 from dataclasses import asdict, dataclass
 from dataclasses import fields as dataclass_fields
 from decimal import Decimal, InvalidOperation
 from fractions import Fraction
 from hashlib import sha256
 from pathlib import Path
-from typing import Any, get_args
+from typing import Any, TypeVar, get_args
 
-from quant._json import fields, json_line, publish
+from quant._json import fields, json_line, milliseconds, nonempty_text, publish, string
 from quant.proposer_gates import GateRun, check_gate_run, check_same_gates
 from quant.proposer_trial import (
     Arm,
@@ -27,7 +28,8 @@ from quant.proposer_trial import (
 SCHEMA = "proposer-study-v2"
 _ID = re.compile(r"[a-z0-9][a-z0-9_-]{0,63}")
 _SHA256 = re.compile(r"[0-9a-f]{64}")
-_GATE_RUN_FIELDS = {field.name for field in dataclass_fields(GateRun)}
+_ENTRY_FIELDS = ("seq", "prev", "recorded_at_ms", "kind")
+_T = TypeVar("_T")
 
 
 @dataclass(frozen=True)
@@ -95,15 +97,73 @@ def _chain(run: Path) -> tuple[list[dict[str, Any]], str]:
     return entries, head
 
 
-def _draft(entry: dict[str, Any]) -> Draft:
-    raw: Any = entry.get("draft")
+def _body(entry: dict[str, Any], *names: str) -> tuple[object, ...]:
+    values = fields(entry, *_ENTRY_FIELDS, *names)
+    milliseconds(entry["recorded_at_ms"])
+    return values[len(_ENTRY_FIELDS) :]
+
+
+def _malformed(entry: dict[str, Any], what: str, error: ValueError) -> ValueError:
+    return ValueError(f"trial ledger entry {entry['seq']} has a malformed {what}: {error}")
+
+
+def _optional(parse: Callable[[object], _T], value: object) -> _T | None:
+    return None if value is None else parse(value)
+
+
+def _literal(value: object, literal: object) -> Any:
+    if value not in get_args(literal):
+        raise ValueError(f"expected one of {', '.join(get_args(literal))}, not {value!r}")
+    return value
+
+
+def _text(value: object) -> str:
+    nonempty_text(value)
+    return string(value)
+
+
+def _sha256(value: object) -> str:
+    if not _SHA256.fullmatch(string(value)):
+        raise ValueError("expected a lowercase sha256 hex digest")
+    return string(value)
+
+
+def _count(value: object) -> int:
+    if type(value) is not int or value < 0:
+        raise ValueError("expected a nonnegative integer count")
+    return value
+
+
+def _cost(value: object) -> Decimal:
     try:
-        fields(raw, *(field.name for field in dataclass_fields(Draft)))
-        if not isinstance(raw["proposal_id"], str) or not isinstance(raw["cost_usd"], str):
-            raise ValueError("expected a string proposal identifier and Decimal cost")
-        return Draft(**{**raw, "cost_usd": Decimal(raw["cost_usd"])})
-    except (ValueError, InvalidOperation) as error:
-        raise ValueError(f"trial ledger entry {entry['seq']} has a malformed draft: {error}") from None
+        cost = Decimal(string(value))
+    except InvalidOperation:
+        raise ValueError(f"expected a Decimal cost string, not {value!r}") from None
+    if not cost.is_finite() or cost < 0:
+        raise ValueError(f"expected a finite nonnegative Decimal cost, not {value!r}")
+    return cost
+
+
+def _draft(entry: dict[str, Any]) -> Draft:
+    try:
+        (raw,) = _body(entry, "draft")
+        proposal_id, arm, drafted_at_ms, hypothesis, mechanism, falsifier, model, tokens, cost_usd, prompt_sha256 = (
+            fields(raw, *(field.name for field in dataclass_fields(Draft)))
+        )
+        return Draft(
+            string(proposal_id),
+            _literal(arm, Arm),
+            milliseconds(drafted_at_ms),
+            _text(hypothesis),
+            _text(mechanism),
+            _text(falsifier),
+            _optional(string, model),
+            _count(tokens),
+            _cost(cost_usd),
+            _optional(_sha256, prompt_sha256),
+        )
+    except ValueError as error:
+        raise _malformed(entry, "draft", error) from None
 
 
 def _drafts(entries: list[dict[str, Any]]) -> dict[str, Draft]:
@@ -111,17 +171,11 @@ def _drafts(entries: list[dict[str, Any]]) -> dict[str, Draft]:
 
 
 def _review(entry: dict[str, Any]) -> tuple[str, Review, Verdict | None]:
-    proposal_id: Any = entry.get("proposal_id")
-    review: Any = entry.get("review")
-    verdict: Any = entry.get("verdict")
-    if (
-        not isinstance(proposal_id, str)
-        or review not in get_args(Review)
-        or verdict not in (None, *get_args(Verdict))
-        or "verdict" not in entry
-    ):
-        raise ValueError(f"trial ledger entry {entry['seq']} has a malformed review")
-    return proposal_id, review, verdict
+    try:
+        proposal_id, review, verdict = _body(entry, "proposal_id", "review", "verdict")
+        return string(proposal_id), _literal(review, Review), None if verdict is None else _literal(verdict, Verdict)
+    except ValueError as error:
+        raise _malformed(entry, "review", error) from None
 
 
 def _reviews(entries: list[dict[str, Any]]) -> dict[str, tuple[Review, Verdict | None]]:
@@ -132,10 +186,21 @@ def _reviews(entries: list[dict[str, Any]]) -> dict[str, tuple[Review, Verdict |
 
 
 def _gate_run(entry: dict[str, Any]) -> GateRun:
-    fields = entry.get("gate_run")
-    if not isinstance(fields, dict) or fields.keys() != _GATE_RUN_FIELDS or not isinstance(fields["proposal_id"], str):
-        raise ValueError(f"trial ledger entry {entry['seq']} has a malformed gate run")
-    return GateRun(**fields)
+    try:
+        (raw,) = _body(entry, "gate_run")
+        proposal_id, arm, gates_sha256, window_start_ms, window_end_ms, verdict = fields(
+            raw, *(field.name for field in dataclass_fields(GateRun))
+        )
+        return GateRun(
+            string(proposal_id),
+            _literal(arm, Arm),
+            _sha256(gates_sha256),
+            milliseconds(window_start_ms),
+            milliseconds(window_end_ms),
+            _literal(verdict, Verdict),
+        )
+    except ValueError as error:
+        raise _malformed(entry, "gate run", error) from None
 
 
 def _gate_runs(entries: list[dict[str, Any]]) -> dict[str, GateRun]:
@@ -173,9 +238,10 @@ def _ledger(run: Path) -> Ledger:
             if ("review", proposal_id) not in seen:
                 raise ValueError(f"the gate run of {proposal_id!r} has no earlier review")
         elif kind == "scored":
-            report_sha256 = entry.get("report_sha256")
-            if not isinstance(report_sha256, str) or not _SHA256.fullmatch(report_sha256):
-                raise ValueError(f"trial ledger entry {entry['seq']} has a malformed report hash")
+            try:
+                report_sha256 = _sha256(*_body(entry, "report_sha256"))
+            except ValueError as error:
+                raise _malformed(entry, "report hash", error) from None
             continue
         else:
             raise ValueError(f"trial ledger entry {entry['seq']} has unknown kind {kind!r}")

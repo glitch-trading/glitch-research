@@ -624,14 +624,75 @@ def test_malformed_review_is_rejected(run: Path, entry: dict[str, object], messa
 
 
 @pytest.mark.parametrize(
-    "entry",
-    [_draft_entry(cost_usd="abc"), _draft_entry(cost_usd=None), _draft_entry(cost_usd=0), _draft_entry(proposal_id=7)],
+    ("entry", "message"),
+    [
+        (_draft_entry(cost_usd="abc"), "expected a Decimal cost string, not 'abc'"),
+        (_draft_entry(cost_usd="NaN"), "finite nonnegative Decimal cost"),
+        (_draft_entry(cost_usd="-1"), "finite nonnegative Decimal cost"),
+        (_draft_entry(cost_usd=None), "expected a JSON string"),
+        (_draft_entry(cost_usd=0), "expected a JSON string"),
+        (_draft_entry(proposal_id=7), "expected a JSON string"),
+        (_draft_entry(drafted_at_ms="abc"), "nonnegative integer milliseconds"),
+        (_draft_entry(drafted_at_ms=None), "nonnegative integer milliseconds"),
+        (_draft_entry(hypothesis=None), "expected a JSON string"),
+        (_draft_entry(hypothesis=" "), "expected nonempty text"),
+        (_draft_entry(tokens="x"), "nonnegative integer count"),
+        (_draft_entry(arm="bogus"), "not 'bogus'"),
+        (_draft_entry(model=5), "expected a JSON string"),
+        (_draft_entry(prompt_sha256=7), "expected a JSON string"),
+        ({**_draft_entry(), "extra": 1}, "expected exactly these JSON fields"),
+        ({**_draft_entry(), "recorded_at_ms": "abc"}, "nonnegative integer milliseconds"),
+    ],
 )
-def test_malformed_draft_fields_are_rejected(run: Path, entry: dict[str, object]) -> None:
+def test_malformed_draft_fields_are_rejected(run: Path, entry: dict[str, object], message: str) -> None:
     _forge(run, entry)
 
-    with pytest.raises(ValueError, match="entry 0 has a malformed draft"):
-        load_proposals(run)
-    with pytest.raises(ValueError, match="entry 0 has a malformed draft"):
-        record_draft(run, _draft("human", 1))
+    for read in (load_proposals, lambda run: record_draft(run, _draft("human", 1))):
+        with pytest.raises(ValueError, match=f"entry 0 has a malformed draft: .*{message}"):
+            read(run)
+    assert len(list((run / "trials").iterdir())) == 1
+
+
+def _gate_run_entry(**changes: object) -> dict[str, object]:
+    return {"kind": "gate_run", "gate_run": {**asdict(_gate_run("human", 0, "failed")), **changes}}
+
+
+@pytest.mark.parametrize(
+    ("entry", "message"),
+    [
+        (_gate_run_entry(window_start_ms="abc"), "nonnegative integer milliseconds"),
+        (_gate_run_entry(window_end_ms=None), "nonnegative integer milliseconds"),
+        (_gate_run_entry(arm="bogus"), "not 'bogus'"),
+        (_gate_run_entry(verdict="won"), "not 'won'"),
+        (_gate_run_entry(gates_sha256=5), "expected a JSON string"),
+        ({**_gate_run_entry(), "extra": 1}, "expected exactly these JSON fields"),
+    ],
+)
+def test_malformed_gate_run_fields_are_rejected(run: Path, entry: dict[str, object], message: str) -> None:
+    record_draft(run, _draft("human", 0))
+    record_review(run, "human-0", "accepted", "failed")
+    _forge(run, entry)
+
+    for read in (load_gate_runs, lambda run: record_draft(run, _draft("human", 1))):
+        with pytest.raises(ValueError, match=f"entry 2 has a malformed gate run: .*{message}"):
+            read(run)
+    assert len(list((run / "trials").iterdir())) == 3
+
+
+def test_review_with_an_extra_key_is_rejected(run: Path) -> None:
+    _forge(run, _draft_entry())
+    _forge(run, {**_review("human-0"), "extra": 1})
+
+    for read in (load_proposals, lambda run: record_draft(run, _draft("human", 1))):
+        with pytest.raises(ValueError, match="entry 1 has a malformed review: expected exactly these JSON fields"):
+            read(run)
+    assert len(list((run / "trials").iterdir())) == 2
+
+
+def test_scored_entry_with_an_extra_key_is_rejected(run: Path) -> None:
+    _forge(run, {"kind": "scored", "report_sha256": "ab" * 32, "extra": 1})
+
+    for read in (load_proposals, lambda run: record_draft(run, _draft("human", 1))):
+        with pytest.raises(ValueError, match="entry 0 has a malformed report hash: expected exactly these JSON fields"):
+            read(run)
     assert len(list((run / "trials").iterdir())) == 1
