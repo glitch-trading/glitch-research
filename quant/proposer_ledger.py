@@ -207,6 +207,9 @@ def _gate_runs(entries: list[dict[str, Any]]) -> dict[str, GateRun]:
     return {run.proposal_id: run for run in (_gate_run(e) for e in entries if e["kind"] == "gate_run")}
 
 
+_PARSERS: dict[str, Callable[[dict[str, Any]], object]] = {"draft": _draft, "review": _review, "gate_run": _gate_run}
+
+
 def _reviewed(entries: list[dict[str, Any]]) -> dict[str, Proposal]:
     drafts = _drafts(entries)
     return {proposal_id: _proposal(drafts[proposal_id], *review) for proposal_id, review in _reviews(entries).items()}
@@ -248,6 +251,8 @@ def _ledger(run: Path) -> Ledger:
         if (kind, proposal_id) in seen:
             raise ValueError("the trial ledger repeats a draft, review or gate run")
         seen.add((kind, proposal_id))
+    if report_sha256 is None and (run / "report.json").exists():
+        raise ValueError("report.json exists but the trial ledger has no scored entry")
     return entries, head, report_sha256
 
 
@@ -256,7 +261,10 @@ def _append(run: Path, ledger: Ledger, entry: dict[str, object]) -> None:
     if report_sha256 is not None:
         raise ValueError("the study is already scored, so its ledger is closed")
     seq = len(entries)
-    publish(run / "trials" / f"{seq:06d}.json", {"seq": seq, "prev": head, "recorded_at_ms": _now_ms(), **entry})
+    outgoing = json.loads(json_line({"seq": seq, "prev": head, "recorded_at_ms": _now_ms(), **entry}))
+    if outgoing["kind"] in _PARSERS:
+        _PARSERS[outgoing["kind"]](outgoing)
+    publish(run / "trials" / f"{seq:06d}.json", outgoing)
 
 
 def record_draft(run: Path, draft: Draft) -> None:
@@ -308,8 +316,6 @@ def _load(run: Path) -> tuple[tuple[Proposal, ...], tuple[GateRun, ...], Ledger]
     ledger = _ledger(run)
     entries, _, report_sha256 = ledger
     report = run / "report.json"
-    if report_sha256 is None and report.exists():
-        raise ValueError("report.json exists but the trial ledger has no scored entry")
     drafts, reviews, gate_runs = _drafts(entries), _reviews(entries), _gate_runs(entries)
     unreviewed = [proposal_id for proposal_id in drafts if proposal_id not in reviews]
     if unreviewed:

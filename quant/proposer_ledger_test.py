@@ -5,6 +5,7 @@ import os
 import stat
 import subprocess
 import sys
+from collections.abc import Callable
 from dataclasses import asdict, replace
 from decimal import Decimal
 from hashlib import sha256
@@ -696,3 +697,53 @@ def test_scored_entry_with_an_extra_key_is_rejected(run: Path) -> None:
         with pytest.raises(ValueError, match="entry 0 has a malformed report hash: expected exactly these JSON fields"):
             read(run)
     assert len(list((run / "trials").iterdir())) == 1
+
+
+def _scored_then_tail_deleted(run: Path) -> None:
+    _fill(run, {"model": 0, "human": 0, "random": 0})
+    _score(run)
+    sorted((run / "trials").iterdir())[-1].unlink()
+
+
+def _scored_by_the_unchained_writer(run: Path) -> None:
+    _fill(run, {"model": 0, "human": 0, "random": 0})
+    head = sha256(sorted((run / "trials").iterdir())[-1].read_bytes()).hexdigest()
+    report = evaluate_proposer_study(DECLARATION, load_proposals(run), load_gate_runs(run))
+    publish(run / "report.json", {"schema": proposer_ledger.SCHEMA, "ledger_head_sha256": head, **asdict(report)})
+
+
+@pytest.mark.parametrize("scored", [_scored_then_tail_deleted, _scored_by_the_unchained_writer])
+@pytest.mark.parametrize(
+    "write",
+    [
+        lambda run: record_draft(run, _draft("human", 99)),
+        lambda run: record_review(run, "human-0", "rejected", None),
+        lambda run: record_gate_run(run, _gate_run("human", 0, "failed")),
+    ],
+)
+def test_a_published_report_keeps_every_writer_closed(
+    run: Path, scored: Callable[[Path], None], write: Callable[[Path], None]
+) -> None:
+    scored(run)
+    entries = sorted((run / "trials").iterdir())
+
+    with pytest.raises(ValueError, match="report.json exists but the trial ledger has no scored entry"):
+        write(run)
+    assert sorted((run / "trials").iterdir()) == entries
+
+
+def test_a_draft_the_reader_would_reject_is_not_written(run: Path) -> None:
+    with pytest.raises(ValueError, match="malformed draft"):
+        record_draft(run, replace(_draft("human", 0), drafted_at_ms=2_000.0))  # type: ignore[arg-type]
+    assert not list((run / "trials").iterdir())
+
+
+def test_a_gate_run_the_reader_would_reject_is_not_written(run: Path) -> None:
+    record_draft(run, _draft("human", 0))
+    record_review(run, "human-0", "accepted", "failed")
+    entries = sorted((run / "trials").iterdir())
+
+    with pytest.raises(ValueError, match="malformed gate run"):
+        record_gate_run(run, replace(_gate_run("human", 0, "failed"), window_start_ms=-1))
+    assert sorted((run / "trials").iterdir()) == entries
+    record_gate_run(run, _gate_run("human", 0, "failed"))
